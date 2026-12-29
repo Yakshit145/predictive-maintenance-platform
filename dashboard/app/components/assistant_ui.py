@@ -172,6 +172,14 @@ def status_badge_meta(status: str | None, error_code: str | None = None) -> tupl
     if st_val == "configuration_error":
         return ("Configuration Error", SEMANTIC["critical"])
     if st_val == "provider_error":
+        if err == "provider_quota_exceeded":
+            return ("Quota Exceeded", SEMANTIC["critical"])
+        if err == "provider_rate_limited":
+            return ("Rate Limited", SEMANTIC["warning"])
+        if err == "provider_auth_error":
+            return ("Auth / Key Error", SEMANTIC["critical"])
+        if err == "provider_timeout":
+            return ("Timeout", SEMANTIC["warning"])
         return ("Provider Error", SEMANTIC["critical"])
     return (st_val.replace("_", " ").title() or "Unknown", SEMANTIC["idle"])
 

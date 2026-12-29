@@ -304,6 +304,7 @@ Full details: [docs/authentication.md](docs/authentication.md)
 | **Language** | Python `3.11` |
 | **Data & ML** | NumPy, Pandas, SciPy, Scikit-learn, XGBoost, Joblib |
 | **Backend & DB** | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Alembic, PostgreSQL 16 (`psycopg[binary]`) |
+| **AI Assistant** | Official `google-genai` Python SDK (`gemini-3.5-flash-lite` default, bounded read-only function calling, disabled by default) |
 | **Security** | Argon2id (`argon2-cffi`), `cryptography` (HKDF/MultiFernet), `PyJWT[crypto]`, `email-validator` |
 | **Simulator** | Async Python (`asyncio` + `httpx`) with atomic heartbeat healthcheck |
 | **Dashboard** | Streamlit `1.69`, Plotly, Requests |
@@ -402,7 +403,7 @@ $env:POSTGRES_TEST_URL = "postgresql+psycopg://<user>:<password>@127.0.0.1:5432/
 - [docs/data_pipeline.md](docs/data_pipeline.md) — NASA `FD001` download, validation, preprocessing, and ground-truth isolation.
 - [docs/ml_methodology.md](docs/ml_methodology.md) — EDA, baseline drift study, feature engineering, 16-candidate CV benchmark, and final test evaluation.
 - [docs/authentication.md](docs/authentication.md) — Argon2id, opaque sessions, RBAC, Google OAuth PKCE, CSRF, admin bootstrap, and Admin Center.
-- [docs/assistant.md](docs/assistant.md) — Assistant API contract, bounded in-memory conversation store, concurrency protections, and limitations.
+- [docs/assistant.md](docs/assistant.md) — Google AI Studio setup (`GEMINI_API_KEY`/`GEMINI_MODEL`), 9 read-only tools, bounded function calling, concurrency protections, and limitations.
 - [docs/deployment.md](docs/deployment.md) — Docker Compose mounts, simulator healthcheck, `pg_dump`/`pg_restore` backups, production checklist, and troubleshooting.
 
 ---
@@ -410,7 +411,7 @@ $env:POSTGRES_TEST_URL = "postgresql+psycopg://<user>:<password>@127.0.0.1:5432/
 ## Known Limitations & Future Improvements
 
 - **No live public production deployment:** Intended for local portfolio demonstration today. Public hosting requires a reverse proxy with **HTTPS/TLS termination** (`SESSION_COOKIE_SECURE=true`, same-origin `/api` routing), managed PostgreSQL backups, monitoring, and explicit manifest SHA-256 pins.
-- **AI Maintenance Assistant disabled by default:** External LLM provider integration has **not** been verified with a live paid API key; the assistant stays disabled unless configured with backend-only `ASSISTANT_API_*` credentials.
+- **AI Maintenance Assistant (Google Gemini SDK integrated, disabled by default):** The backend integrates Google's official `google-genai` Python SDK (`google-genai>=1.0,<3.0`, default `gemini-3.5-flash-lite` via `GEMINI_MODEL` and `GEMINI_API_KEY`) with bounded read-only function calling across all 9 allowlisted tools, tested with mocked SDK responses. **Live Gemini API verification has not yet been executed** because no `GEMINI_API_KEY` is configured in the local `.env`; it stays safely disabled (`ASSISTANT_ENABLED=false`, `ASSISTANT_PROVIDER=disabled`) until credentials are supplied.
 - **Google OAuth end-to-end flow unverified:** Backend PKCE/OIDC support and unit tests are implemented, but live Google OAuth sign-in has **not** been executed end-to-end.
 - **Browser reload clears Streamlit session:** Bearer tokens live strictly in per-tab server-side `st.session_state` (never in URLs, cookies, or `localStorage`), so reloading the browser redirects to Sign In.
 - **Single-worker in-memory stores:** Conversation history and sliding-window rate limiters live in process memory, clear on restart, and are **not** distributed across multiple workers/replicas (Redis or PostgreSQL backing required for horizontal scaling).

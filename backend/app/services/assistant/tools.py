@@ -784,6 +784,23 @@ def list_tool_descriptors() -> list[dict[str, Any]]:
     ]
 
 
+def list_function_tool_declarations() -> list[dict[str, Any]]:
+    """Export all allowlisted read-only tools as provider-neutral function declarations."""
+    declarations: list[dict[str, Any]] = []
+    for spec in TOOL_ALLOWLIST.values():
+        schema = spec.input_model.model_json_schema()
+        schema.setdefault("type", "object")
+        schema["additionalProperties"] = False
+        declarations.append(
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": schema,
+            }
+        )
+    return declarations
+
+
 def execute_tool(
     tool_name: str,
     raw_arguments: dict[str, Any] | None,

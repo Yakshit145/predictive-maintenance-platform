@@ -117,18 +117,25 @@ def get_assistant_status(
     """Return safe assistant runtime metadata (zero secrets or internal error details)."""
     settings = get_runtime_settings(request)
     provider = build_provider_from_settings(settings)
-    configured = provider.provider_name not in {"disabled"} and (
+    is_gemini_ok = (
+        settings.assistant_enabled
+        and settings.assistant_provider == "gemini"
+        and bool(settings.effective_assistant_api_key)
+        and bool(settings.effective_assistant_model)
+    )
+    is_compat_ok = (
         settings.assistant_enabled
         and settings.assistant_provider == "openai_compatible"
         and bool(settings.assistant_api_base_url)
-        and bool(settings.assistant_api_key)
-        and bool(settings.assistant_model)
+        and bool(settings.effective_assistant_api_key)
+        and bool(settings.effective_assistant_model)
     )
+    configured = provider.provider_name not in {"disabled"} and (is_gemini_ok or is_compat_ok)
     return AssistantStatusResponse(
         enabled=bool(settings.assistant_enabled),
         provider=str(settings.assistant_provider),
         configured=configured,
-        model=settings.assistant_model if configured else None,
+        model=settings.effective_assistant_model if configured else None,
         max_question_chars=2000,
         max_conversation_turns=settings.assistant_max_turns,
         conversation_ttl_s=settings.assistant_conversation_ttl_s,
@@ -370,7 +377,7 @@ def post_assistant_chat(
                 max_history_chars=settings.assistant_max_history_chars,
                 max_per_user=settings.assistant_max_conversations_per_user,
                 max_total=settings.assistant_max_total_conversations,
-                secret_to_redact=settings.assistant_api_key,
+                secret_to_redact=settings.effective_assistant_api_key,
             )
             if not commit_res.committed:
                 _safe_audit(

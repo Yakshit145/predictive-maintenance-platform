@@ -39,6 +39,7 @@ _PLACEHOLDER_PASSWORDS = frozenset(
     }
 )
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 class Settings(BaseSettings):
@@ -143,12 +144,15 @@ class Settings(BaseSettings):
     bootstrap_admin_password: str | None = None
     bootstrap_admin_display_name: str = "Platform Administrator"
 
-    # Phase E5.2 — AI Maintenance Assistant Foundation (disabled by default; no HTTP calls yet)
+    # AI Maintenance Assistant (backend-only; disabled by default)
     assistant_enabled: bool = False
-    assistant_provider: Literal["disabled", "openai_compatible"] = "disabled"
+    assistant_provider: Literal["disabled", "gemini", "openai_compatible"] = "disabled"
     assistant_api_base_url: str | None = None
     assistant_api_key: str | None = None
     assistant_model: str | None = None
+    # Official Google GenAI (AI Studio) env vars (preferred for assistant_provider="gemini")
+    gemini_api_key: str | None = None
+    gemini_model: str | None = None
     assistant_timeout_s: float = Field(default=25.0, ge=1.0, le=120.0)
     assistant_max_tokens: int = Field(default=1000, ge=64, le=4096)
     assistant_rate_limit_per_min: int = Field(default=20, ge=1, le=240)
@@ -199,6 +203,8 @@ class Settings(BaseSettings):
         "assistant_api_base_url",
         "assistant_api_key",
         "assistant_model",
+        "gemini_api_key",
+        "gemini_model",
         mode="before",
     )
     @classmethod
@@ -212,9 +218,10 @@ class Settings(BaseSettings):
     @classmethod
     def _normalize_assistant_provider(cls, value: Any) -> str:
         prov = str(value or "disabled").strip().lower()
-        if prov not in {"disabled", "openai_compatible"}:
+        if prov not in {"disabled", "gemini", "openai_compatible"}:
             raise ValueError(
-                f"Invalid assistant_provider '{value}'. Allowed: 'disabled', 'openai_compatible'."
+                f"Invalid assistant_provider '{value}'. "
+                "Allowed: 'disabled', 'gemini', 'openai_compatible'."
             )
         return prov
 
@@ -328,6 +335,18 @@ class Settings(BaseSettings):
 
             return hashlib.sha256(self.simulator_api_key.encode("utf-8")).hexdigest()
         return None
+
+    @property
+    def effective_assistant_api_key(self) -> str | None:
+        if self.assistant_provider == "gemini":
+            return self.gemini_api_key or self.assistant_api_key
+        return self.assistant_api_key
+
+    @property
+    def effective_assistant_model(self) -> str | None:
+        if self.assistant_provider == "gemini":
+            return self.gemini_model or self.assistant_model or DEFAULT_GEMINI_MODEL
+        return self.assistant_model or self.gemini_model
 
     @property
     def effective_expose_health_details(self) -> bool:

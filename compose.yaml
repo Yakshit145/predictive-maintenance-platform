@@ -185,9 +185,11 @@ services:
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
       GOOGLE_REDIRECT_URI: "${GOOGLE_REDIRECT_URI:-}"
       GOOGLE_ALLOWED_REDIRECT_URIS: "${GOOGLE_ALLOWED_REDIRECT_URIS:-}"
-      # Phase E5.3 — Optional AI Assistant (backend-only; disabled by default; NEVER passed to dashboard/migrate)
+      # Phase E5.3 / L1 — Optional AI Assistant (backend-only; disabled by default; NEVER passed to dashboard/migrate)
       ASSISTANT_ENABLED: "${ASSISTANT_ENABLED:-false}"
       ASSISTANT_PROVIDER: "${ASSISTANT_PROVIDER:-disabled}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-}"
       ASSISTANT_API_BASE_URL: "${ASSISTANT_API_BASE_URL:-}"
       ASSISTANT_API_KEY: "${ASSISTANT_API_KEY:-}"
       ASSISTANT_MODEL: "${ASSISTANT_MODEL:-}"

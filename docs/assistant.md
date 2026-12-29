@@ -1,4 +1,58 @@
-# AI Maintenance Assistant API & Conversation Context
+# AI Maintenance Assistant API, Google Gemini Integration & Conversation Context
+
+## LLM Provider Configuration (Official Google GenAI SDK)
+
+The backend supports three explicit `ASSISTANT_PROVIDER` modes (defaulting safely to `disabled` with zero network calls):
+
+| `ASSISTANT_PROVIDER` | SDK / Transport | Required Env Vars | Default Model |
+| :--- | :--- | :--- | :--- |
+| `disabled` *(default)* | None (zero network calls) | — | — |
+| `gemini` | Official `google-genai` Python SDK (`google-genai>=1.0,<3.0`) | `ASSISTANT_ENABLED=true`, `GEMINI_API_KEY` | `gemini-3.5-flash-lite` (override with `GEMINI_MODEL`) |
+| `openai_compatible` | Stdlib `urllib.request` (`/chat/completions`) | `ASSISTANT_ENABLED=true`, `ASSISTANT_API_BASE_URL`, `ASSISTANT_API_KEY`, `ASSISTANT_MODEL` | — |
+
+### Google AI Studio Setup & Model Selection
+1. Create an API key in [Google AI Studio](https://aistudio.google.com/apikey).
+2. **`gemini-3.5-flash-lite`** is the default model (Google's official active replacement for the deprecated `gemini-2.5-flash` string), with native function calling and no surcharge per tool call.
+   - Standard paid-tier pricing: **\$0.30 / 1M input tokens**, **\$2.50 / 1M output tokens** (input includes tool declarations and tool response payloads; Google AI Studio also offers a rate-limited free tier for testing, where prompts may be used for product improvement under Google's terms).
+   - Lower-cost alternative: set `GEMINI_MODEL=gemini-3.1-flash-lite` (**\$0.25 / 1M input**, **\$0.025 / 1M cached input**, **\$1.50 / 1M output**).
+3. Configure your local untracked `.env` (never commit `.env`, and never pass `GEMINI_API_KEY` to `dashboard`, `simulator`, or `migrate`):
+
+```env
+ASSISTANT_ENABLED=true
+ASSISTANT_PROVIDER=gemini
+GEMINI_API_KEY=AIza...
+GEMINI_MODEL=gemini-3.5-flash-lite
+```
+
+In `compose.yaml`, `GEMINI_API_KEY` and `GEMINI_MODEL` are forwarded strictly to `backend.environment`.
+
+## Native Bounded Read-Only Function Calling (9 Allowlisted Tools)
+
+When `ASSISTANT_PROVIDER=gemini`, the adapter explicitly disables SDK automatic function calling (`AutomaticFunctionCallingConfig(disable=True)`) so **the backend orchestrator** strictly controls tool execution. All **nine** existing read-only tools from `TOOL_ALLOWLIST` are exported via `types.FunctionDeclaration(parameters_json_schema=...)`:
+
+1. `get_fleet_overview` — Fleet health summary and top attention priorities.
+2. `get_machine_status` — Machine health and active simulation session status.
+3. `get_machine_predictions` — Recent RUL estimates and delta history.
+4. `get_machine_readings` — Latest observed anonymized sensor readings (`sensor_1`..`sensor_21`).
+5. `get_machine_anomalies` — Flagged anomalies and univariate z-score deviation proxies.
+6. `get_machine_alerts` — Active and historical alerts with machine/session scoping.
+7. `get_model_metadata` — Active model versions, thresholds, and limitations.
+8. `get_model_evaluation` — Aggregate offline evaluation metrics only (never per-engine ground-truth RUL).
+9. `search_docs` — Allowlisted project Markdown reference docs (tagged as untrusted data).
+
+**Guardrails enforced in backend code (not prompts alone):**
+- Maximum **2 function-calling rounds** (`MAX_TOOL_CALL_ROUNDS`) and **6 total tool calls** (`MAX_EVIDENCE_ITEMS`) per turn.
+- Bounded HTTP retries (`HttpRetryOptions(attempts=2, http_status_codes=[502, 503, 504])`) and millisecond request timeouts (`HttpOptions(timeout=...)`). No retries on `401`/`403`/`429`.
+- Preserves Gemini 3.x `thought_signature` bytes across multi-turn function-calling rounds.
+- Unknown tools (`tool_not_allowed`), malformed JSON (`invalid_tool_arguments`), and Pydantic validation errors are rejected cleanly.
+- Policy refusals (`policy_refused`, `read_only_assistant`, `ground_truth_isolated`) run **before** any Gemini API request.
+- `assert_no_forbidden_live_keys()` blocks any `actual_rul` keys from entering provider messages.
+- Direct answers with zero backend tool calls fail closed (`empty_evidence`); invented citation IDs fail closed (`unverified_citations`).
+- All SDK/network exceptions map cleanly with API-key redaction (`AIza...`, `Bearer ...`, configured secret): `provider_auth_error`, `provider_quota_exceeded`, `provider_rate_limited`, `provider_timeout`, `provider_connection_error`, `provider_bad_request`, `provider_blocked`, `provider_http_error`, `provider_missing_content`.
+
+## Verification Note
+
+Automated tests (`tests/unit/test_gemini_integration.py`) verify the official `google-genai` SDK adapter, all 9 function declarations, thought-signature round-tripping, error mapping, bounded retries/tool rounds, RBAC, conversation isolation, and dashboard status badges using **mocked SDK responses** (zero paid API credits). Live requests to Google AI Studio require supplying a real `GEMINI_API_KEY` in `.env`.
 
 ## Endpoints (`/api/v1/assistant`)
 
