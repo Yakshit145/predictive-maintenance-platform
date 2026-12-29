@@ -1,4 +1,4 @@
-# Authentication, RBAC & Audit Logging Guide (Phase E2)
+# Authentication, RBAC & Audit Logging Guide
 
 FastAPI owns **all** authentication, authorization, session storage, OAuth verification, simulator service authentication, and audit logging. Streamlit never acts as a security authority.
 
@@ -87,10 +87,10 @@ Generate secrets safely in PowerShell / Python:
 
 ---
 
-## 6. Streamlit Dashboard Authentication & Admin Control Center (Phases E3–E8.3)
+## 6. Streamlit Dashboard Authentication & Admin Control Center
 
 - **Transport Decision:** Because the browser communicates with Streamlit (`:8501`) while Streamlit's Python server calls FastAPI (`http://backend:8000`), a backend `HttpOnly` cookie issued on `:8000` is not shared across the browser/container boundary. The dashboard therefore stores an opaque 256-bit `Authorization: Bearer <token>` strictly inside each user's isolated server-side `st.session_state` (`pdm_auth_token`) and never places tokens in URLs, query parameters, `localStorage`, cookies, or shared `@st.cache_*` resources. **A full browser reload clears this in-memory session and redirects to Sign In.**
 - **Auth Mode:** `DASHBOARD_AUTH_ENABLED` defaults to `true` in `DashboardSettings`. In `compose.yaml`, it automatically mirrors `AUTH_ENABLED` (`DASHBOARD_AUTH_ENABLED=${AUTH_ENABLED:-false}`). Flipping `AUTH_ENABLED=true` enables both FastAPI enforcement and the Streamlit Login/Registration gate together.
-- **Standalone Wrapper Guard (Phase E8.2):** Legacy `dashboard/app/pages/1..6_*.py` wrappers call `enforce_standalone_page_auth(get_api_client())` so direct navigation cannot bypass `Home.py`'s Sign In screen when auth is enabled.
-- **Role-Aware UI & Administration Control Center (Phase E8.3):** Sidebar navigation reads `role` from `/api/v1/auth/me`. Normal `user` accounts do not see `Simulation Control`, `Administration`, or alert `Resolve Alert` controls, and all privileged operations remain enforced independently by FastAPI (`401`/`403`, with `require_admin_always` on `/api/v1/admin/*`). Administrators have a full **User Management** panel (filter, paginate, confirm-gated activate/deactivate and role updates with `last_admin_protected` handling) and an on-demand **Audit Log Viewer** (action, outcome, actor, UTC date range, pagination, and redacted metadata inspector).
+- **Standalone Wrapper Guard:** Legacy `dashboard/app/pages/1..6_*.py` wrappers call `enforce_standalone_page_auth(get_api_client())` so direct navigation cannot bypass `Home.py`'s Sign In screen when auth is enabled.
+- **Role-Aware UI & Administration Control Center:** Sidebar navigation reads `role` from `/api/v1/auth/me`. Normal `user` accounts do not see `Simulation Control`, `Administration`, or alert `Resolve Alert` controls, and all privileged operations remain enforced independently by FastAPI (`401`/`403`, with `require_admin_always` on `/api/v1/admin/*`). Administrators have a full **User Management** panel (filter, paginate, confirm-gated activate/deactivate and role updates with `last_admin_protected` handling) and an on-demand **Audit Log Viewer** (action, outcome, actor, UTC date range, pagination, and redacted metadata inspector).
 - **Google OAuth Note:** When Google OAuth is configured on the backend, the Login screen presents `Continue with Google` pointing to Google's authorization URL from `/api/v1/auth/google/start`. When unconfigured (`HTTP 503`), the button is disabled with an explanatory message. Seamless browser-callback handoff to Streamlit without putting tokens in URLs requires hosting both FastAPI (`/api`) and Streamlit (`/`) behind a same-origin HTTPS reverse proxy in production.

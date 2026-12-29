@@ -1,4 +1,4 @@
-# AI Maintenance Assistant API & Conversation Context (Phase E5.4)
+# AI Maintenance Assistant API & Conversation Context
 
 ## Endpoints (`/api/v1/assistant`)
 
@@ -33,7 +33,7 @@ Cookie-authenticated `POST` requests enforce existing `Origin`/`Referer` CSRF va
 - **Process restarts** clear all in-memory conversations immediately. Clients receive `context_expired_or_missing=true` and continue cleanly without losing availability.
 - **Single-worker deployment:** Current `docker/Dockerfile.backend` runs one Uvicorn worker process, so all threads share the in-memory store. Scaling to multiple workers or replicas requires a shared persistent backend (e.g., PostgreSQL table via a future additive Alembic migration or Redis).
 
-## Concurrency & Reset-Race Protections (Phase E5.4.2)
+## Concurrency & Reset-Race Protections
 
 - **Per-conversation request serialization:** An in-flight busy registry (`_inflight` set protected briefly by `_lock`) ensures only one turn executes per `(owner_key, conversation_id)` without holding the global lock across external LLM calls. A simultaneous second request for the same conversation returns **`HTTP 409`** with `error.code = "conversation_busy"`. Requests for different conversations proceed concurrently.
 - **Version-checked atomic commits:** `commit_turn()` requires `expected_version` matching the loaded snapshot. Mismatched commits fail cleanly (`HTTP 409`, `error.code = "conversation_conflict"`) without overwriting newer state.

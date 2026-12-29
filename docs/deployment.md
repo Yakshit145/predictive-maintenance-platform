@@ -140,7 +140,7 @@ In local `.env` (never committed):
    ```powershell
    docker compose --env-file .env exec backend python -m backend.app.cli.create_admin
    ```
-   Once signed in, administrators can manage user accounts, roles, and redacted audit logs inside **Administration** (Phase E8.3).
+   Once signed in, administrators can manage user accounts, roles, and redacted audit logs inside **Administration**.
 
 ### Step 6: Health Checks (Including Simulator Heartbeat)
 - **`postgres`:** `pg_isready -U $POSTGRES_USER -d $POSTGRES_DB`
