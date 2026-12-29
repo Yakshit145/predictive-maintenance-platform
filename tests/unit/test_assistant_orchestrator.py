@@ -230,6 +230,7 @@ def _setup_ctx(tmp_path: Path, *, inject_doc_prompt: bool = False) -> ToolExecut
     (docs_dir / "ml_methodology.md").write_text(doc_body, encoding="utf-8")
 
     cfg = Settings(
+        _env_file=None,
         app_env="development",
         auth_enabled=False,
         database_url="sqlite:///:memory:",

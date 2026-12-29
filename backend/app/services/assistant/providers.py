@@ -487,6 +487,7 @@ class GeminiProvider:
         max_tokens: int | None = None,
         timeout_s: float | None = None,
         tools: list[dict[str, Any]] | None = None,
+        tool_mode: Literal["auto", "none"] = "auto",
     ) -> LLMCompletionResult:
         import httpx
         from google.genai import errors as genai_errors
@@ -524,8 +525,19 @@ class GeminiProvider:
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
         built_tools = self._build_tools(tools)
-        if built_tools:
+        if tool_mode == "none":
+            config_kwargs["tool_config"] = types.ToolConfig(
+                function_calling_config=types.FunctionCallingConfig(
+                    mode=types.FunctionCallingConfigMode.NONE
+                )
+            )
+        elif built_tools:
             config_kwargs["tools"] = built_tools
+            config_kwargs["tool_config"] = types.ToolConfig(
+                function_calling_config=types.FunctionCallingConfig(
+                    mode=types.FunctionCallingConfigMode.AUTO
+                )
+            )
 
         try:
             client = self._get_client(effective_timeout)

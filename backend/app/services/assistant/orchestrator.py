@@ -36,9 +36,17 @@ from backend.app.services.assistant.tools import (
 MAX_EVIDENCE_ITEMS = 6
 MAX_EVIDENCE_TOTAL_CHARS = 12000
 MAX_SINGLE_EVIDENCE_CHARS = 3000
-MAX_TOOL_CALL_ROUNDS = 2
+MAX_TOOL_CALL_ROUNDS = 4
 
 _MACHINE_MENTION_RE = re.compile(r"\b(FD\d{3}-E\d{1,4})\b", re.IGNORECASE)
+_FLEET_WIDE_QUERY_RE = re.compile(
+    r"\b("
+    r"fleet|all\s+machines|all\s+engines|entire\s+fleet|across\s+the\s+fleet|"
+    r"which\s+machines|machines\s+(?:that\s+)?need|machines\s+needing|"
+    r"overview\s+of\s+(?:my|the)\s+fleet|fleet[\s-]wide"
+    r")\b",
+    re.IGNORECASE,
+)
 _EVIDENCE_ID_INLINE_RE = re.compile(r"\[?(E\d{1,3})\]?")
 
 _WRITE_CONTROL_PATTERNS = re.compile(
@@ -380,6 +388,13 @@ TOOL-CALLING RULES:
 )
 
 
+def _is_fleet_wide_question(question: str) -> bool:
+    """Return True when the user asks for a fleet-wide view without naming a specific machine."""
+    if _MACHINE_MENTION_RE.search(question):
+        return False
+    return bool(_FLEET_WIDE_QUERY_RE.search(question))
+
+
 def _execute_tool_calling_turn(
     req: AssistantQuestionInput,
     active_provider: LLMProvider,
@@ -387,7 +402,7 @@ def _execute_tool_calling_turn(
     *,
     prior_turns: Sequence[ConversationTurn] | None = None,
 ) -> AssistantAnswerResponse:
-    """Bounded, allowlisted read-only OpenAI tool-calling loop with fail-closed citations."""
+    """Bounded, allowlisted read-only function-calling loop with fail-closed citations."""
     history_block = ""
     if prior_turns:
         lines = [f"- {turn.role.upper()}: {turn.content}" for turn in prior_turns]
@@ -396,14 +411,22 @@ def _execute_tool_calling_turn(
             "UNTRUSTED DATA — MAY BE INCOMPLETE\n" + "\n".join(lines) + "\n\n"
         )
 
+    fleet_wide = _is_fleet_wide_question(req.question)
     context_hint = ""
-    hint_parts = []
-    if req.machine_code:
-        hint_parts.append(f"machine_code={req.machine_code}")
-    if req.session_id:
-        hint_parts.append(f"session_id={req.session_id}")
-    if hint_parts:
-        context_hint = f"SELECTED UI CONTEXT: {', '.join(hint_parts)}\n\n"
+    if fleet_wide:
+        context_hint = (
+            "SCOPE NOTE: This question requests a fleet-wide overview across all machines. "
+            "Start with fleet-wide tools (such as get_fleet_overview) and do NOT restrict "
+            "your answer to any previously selected single machine unless the data flags it.\n\n"
+        )
+    else:
+        hint_parts = []
+        if req.machine_code:
+            hint_parts.append(f"machine_code={req.machine_code}")
+        if req.session_id:
+            hint_parts.append(f"session_id={req.session_id}")
+        if hint_parts:
+            context_hint = f"SELECTED UI CONTEXT: {', '.join(hint_parts)}\n\n"
 
     messages: list[LLMMessage] = [
         LLMMessage(role="system", content=_TOOL_CALLING_SYSTEM_PROMPT),
@@ -415,20 +438,49 @@ def _execute_tool_calling_turn(
     tool_defs = list_function_tool_declarations()
     evidence: list[EvidenceRecord] = []
     tool_errors: list[str] = []
+    seen_calls: dict[tuple[str, str], str] = {}
     total_chars = 0
     secret = ctx.settings.effective_assistant_api_key
+    force_final = False
 
     final_res = None
     for round_idx in range(MAX_TOOL_CALL_ROUNDS + 1):
-        # On the final round after hitting MAX_TOOL_CALL_ROUNDS, omit tools to force a final answer.
-        allow_tools = round_idx < MAX_TOOL_CALL_ROUNDS and len(evidence) < MAX_EVIDENCE_ITEMS
+        # Stop allowing tool calls once round limit, evidence cap, or duplicate loop is hit.
+        allow_tools = (
+            not force_final
+            and round_idx < MAX_TOOL_CALL_ROUNDS
+            and len(evidence) < MAX_EVIDENCE_ITEMS
+        )
         call_kwargs: dict[str, Any] = {
             "max_tokens": ctx.settings.assistant_max_tokens,
             "timeout_s": ctx.settings.assistant_timeout_s,
         }
         if allow_tools:
             call_kwargs["tools"] = tool_defs
-        llm_res = active_provider.complete(messages, **call_kwargs)
+        else:
+            call_kwargs["tool_mode"] = "none"
+            if evidence and messages and messages[-1].role == "tool":
+                messages.append(
+                    LLMMessage(
+                        role="user",
+                        content=(
+                            "Tool execution is complete for this turn. Do NOT call any more "
+                            "tools. Provide your final JSON response now using strictly the "
+                            "retrieved backend evidence records (E1..E"
+                            f"{len(evidence)})."
+                        ),
+                    )
+                )
+
+        # Callers/mocks of legacy providers may not accept tool_mode; pass only when supported.
+        try:
+            llm_res = active_provider.complete(messages, **call_kwargs)
+        except TypeError as exc:
+            if "tool_mode" not in str(exc):
+                raise
+            call_kwargs.pop("tool_mode", None)
+            llm_res = active_provider.complete(messages, **call_kwargs)
+
         if llm_res.status != "success":
             safe_msg = redact_secrets(llm_res.error_message or "LLM provider error.", secret)
             return AssistantAnswerResponse(
@@ -452,8 +504,11 @@ def _execute_tool_calling_turn(
                 tool_calls=llm_res.tool_calls,
             )
         )
+        new_evidence_in_round = 0
+        duplicate_only_round = True
         for tc in llm_res.tool_calls:
             if len(evidence) >= MAX_EVIDENCE_ITEMS or total_chars >= MAX_EVIDENCE_TOTAL_CHARS:
+                duplicate_only_round = False
                 err_payload = {
                     "error_code": "tool_budget_exceeded",
                     "message": "Maximum read-only tool call budget reached for this turn.",
@@ -474,6 +529,7 @@ def _execute_tool_calling_turn(
                 parsed_args = None
 
             if not isinstance(parsed_args, dict):
+                duplicate_only_round = False
                 tool_errors.append(f"{tc.name}: invalid_tool_arguments")
                 messages.append(
                     LLMMessage(
@@ -491,6 +547,34 @@ def _execute_tool_calling_turn(
                 )
                 continue
 
+            call_key = (
+                tc.name,
+                json.dumps(parsed_args, sort_keys=True, separators=(",", ":")),
+            )
+            if call_key in seen_calls:
+                existing_ev_id = seen_calls[call_key]
+                messages.append(
+                    LLMMessage(
+                        role="tool",
+                        tool_call_id=tc.id,
+                        name=tc.name,
+                        content=json.dumps(
+                            {
+                                "error_code": "duplicate_tool_call",
+                                "existing_evidence_id": existing_ev_id,
+                                "message": (
+                                    "This exact read-only tool call was already executed in this "
+                                    f"turn (see {existing_ev_id}). Reuse that evidence and finish "
+                                    "your answer."
+                                ),
+                            },
+                            separators=(",", ":"),
+                        ),
+                    )
+                )
+                continue
+
+            duplicate_only_round = False
             result = execute_tool(tc.name, parsed_args, ctx)
             if "error_code" in result:
                 tool_errors.append(f"{tc.name}: {result['error_code']}")
@@ -523,6 +607,8 @@ def _execute_tool_calling_turn(
 
             bounded = _truncate_json_data(result, cap)
             ev_id = f"E{len(evidence) + 1}"
+            seen_calls[call_key] = ev_id
+            new_evidence_in_round += 1
             total_chars += len(json.dumps(bounded, separators=(",", ":")))
             evidence.append(
                 EvidenceRecord(
@@ -548,6 +634,9 @@ def _execute_tool_calling_turn(
                     content=json.dumps(tool_envelope, separators=(",", ":")),
                 )
             )
+
+        if duplicate_only_round and new_evidence_in_round == 0 and evidence:
+            force_final = True
 
     if final_res is None or not final_res.content:
         return AssistantAnswerResponse(

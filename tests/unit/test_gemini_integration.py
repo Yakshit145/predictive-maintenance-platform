@@ -90,6 +90,7 @@ def _gemini_response(
 
 def _gemini_settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
+        "_env_file": None,
         "app_env": "development",
         "auth_enabled": False,
         "database_url": "sqlite:///:memory:",
@@ -203,7 +204,15 @@ def seeded_db() -> Session:
             raw_model_score=-0.09,
             threshold_used=0.0478,
             consecutive_anomaly_count=2,
-            top_deviations=[{"sensor": "sensor_11", "z_score": 3.4}],
+            top_deviations=[
+                {
+                    "sensor": "sensor_11",
+                    "value": 47.9,
+                    "baseline_mean": 47.2,
+                    "baseline_std": 0.2,
+                    "z_score": 3.4,
+                }
+            ],
             trigger_type="auto_ingest",
             inference_ms=0.8,
         )
@@ -246,6 +255,7 @@ def test_build_provider_gemini_defaults_and_safety() -> None:
     # Safe default remains disabled even if GEMINI_API_KEY is present.
     disabled = build_provider_from_settings(
         Settings(
+            _env_file=None,
             app_env="development",
             auth_enabled=False,
             database_url="sqlite:///:memory:",
@@ -562,9 +572,21 @@ def test_orchestrator_gemini_enforces_round_limit_and_direct_answer_block(
     ctx = ToolExecutionContext(db=seeded_db, settings=_gemini_settings(), model_manager=None)
 
     c_loop = MagicMock()
-    c_loop.models.generate_content.return_value = _gemini_response(
-        function_calls=[("get_fleet_overview", {}, None)]
-    )
+    c_loop.models.generate_content.side_effect = [
+        _gemini_response(function_calls=[("get_fleet_overview", {}, None)]),
+        _gemini_response(
+            function_calls=[("get_machine_status", {"machine_code": "FD001-E001"}, None)]
+        ),
+        _gemini_response(
+            function_calls=[("get_machine_anomalies", {"machine_code": "FD001-E001"}, None)]
+        ),
+        _gemini_response(
+            function_calls=[("get_machine_alerts", {"machine_code": "FD001-E001"}, None)]
+        ),
+        _gemini_response(
+            function_calls=[("get_machine_readings", {"machine_code": "FD001-E001"}, None)]
+        ),
+    ]
     r_loop = answer_question(
         {"question": "Fleet health?"},
         ctx,
@@ -573,6 +595,8 @@ def test_orchestrator_gemini_enforces_round_limit_and_direct_answer_block(
     assert r_loop.status == "insufficient_evidence"
     assert r_loop.error_code == "tool_round_limit_exceeded"
     assert c_loop.models.generate_content.call_count == MAX_TOOL_CALL_ROUNDS + 1
+    final_cfg = c_loop.models.generate_content.call_args_list[-1].kwargs["config"]
+    assert final_cfg.tool_config.function_calling_config.mode.name == "NONE"
 
     c_direct = MagicMock()
     c_direct.models.generate_content.return_value = _gemini_response(
@@ -644,6 +668,7 @@ def test_assistant_api_gemini_status_rbac_and_isolation() -> None:
         db.commit()
 
         settings = Settings(
+            _env_file=None,
             app_env="development",
             auth_enabled=True,
             session_secret="x" * 48,
@@ -749,3 +774,158 @@ def test_assistant_api_gemini_status_rbac_and_isolation() -> None:
 def test_dashboard_status_badge_maps_gemini_errors(error_code: str, expected_label: str) -> None:
     label, _color = status_badge_meta("provider_error", error_code)
     assert label == expected_label
+
+
+def test_orchestrator_gemini_three_sequential_rounds_fleet_query(seeded_db: Session) -> None:
+    """Reproduces the live 3-step fleet query: overview -> status -> anomalies -> final answer."""
+    ctx = ToolExecutionContext(db=seeded_db, settings=_gemini_settings(), model_manager=None)
+    client = MagicMock()
+    client.models.generate_content.side_effect = [
+        _gemini_response(function_calls=[("get_fleet_overview", {}, b"sig-1")]),
+        _gemini_response(
+            function_calls=[("get_machine_status", {"machine_code": "FD001-E001"}, b"sig-2")]
+        ),
+        _gemini_response(
+            function_calls=[("get_machine_anomalies", {"machine_code": "FD001-E001"}, b"sig-3")]
+        ),
+        _gemini_response(
+            text=json.dumps(
+                {
+                    "answer": "FD001-E001 needs immediate attention (RUL 18.5, anomaly flagged).",
+                    "cited_evidence_ids": ["E1", "E2", "E3", "E99"],
+                    "insufficient_evidence": False,
+                }
+            )
+        ),
+    ]
+    resp = answer_question(
+        {
+            "question": (
+                "Give me an overview of my fleet. Identify machines that need immediate "
+                "maintenance and explain the evidence behind your recommendations."
+            ),
+            "machine_code": "FD001-E001",
+        },
+        ctx,
+        provider=GeminiProvider(api_key=_TEST_KEY, model=DEFAULT_GEMINI_MODEL, client=client),
+    )
+    assert resp.status == "success"
+    # Mixed valid + invalid citation keeps strictly backend-verified E1, E2, E3.
+    assert [e.evidence_id for e in resp.evidence] == ["E1", "E2", "E3"]
+    assert client.models.generate_content.call_count == 4
+    first_prompt = (
+        client.models.generate_content.call_args_list[0].kwargs["contents"][0].parts[0].text
+    )
+    assert "SCOPE NOTE" in first_prompt
+    assert "SELECTED UI CONTEXT" not in first_prompt
+
+
+def test_orchestrator_gemini_detects_duplicate_tool_call_and_forces_final(
+    seeded_db: Session,
+) -> None:
+    ctx = ToolExecutionContext(db=seeded_db, settings=_gemini_settings(), model_manager=None)
+    client = MagicMock()
+    client.models.generate_content.side_effect = [
+        _gemini_response(function_calls=[("get_fleet_overview", {}, b"sig-1")]),
+        _gemini_response(function_calls=[("get_fleet_overview", {}, b"sig-2")]),
+        _gemini_response(
+            text=json.dumps(
+                {
+                    "answer": "Fleet has 1 critical machine based on E1.",
+                    "cited_evidence_ids": ["E1"],
+                    "insufficient_evidence": False,
+                }
+            )
+        ),
+    ]
+    resp = answer_question(
+        {"question": "Give me a fleet overview"},
+        ctx,
+        provider=GeminiProvider(api_key=_TEST_KEY, model=DEFAULT_GEMINI_MODEL, client=client),
+    )
+    assert resp.status == "success"
+    assert [e.evidence_id for e in resp.evidence] == ["E1"]
+    assert client.models.generate_content.call_count == 3
+    # Round 1 tool response informs Gemini of duplicate_tool_call referencing E1.
+    dup_resp = (
+        client.models.generate_content.call_args_list[2]
+        .kwargs["contents"][4]
+        .parts[0]
+        .function_response.response
+    )
+    assert dup_resp["error_code"] == "duplicate_tool_call"
+    assert dup_resp["existing_evidence_id"] == "E1"
+    # Final call explicitly sets Gemini FunctionCallingConfigMode.NONE.
+    final_cfg = client.models.generate_content.call_args_list[2].kwargs["config"]
+    assert final_cfg.tool_config.function_calling_config.mode.name == "NONE"
+
+
+def test_orchestrator_gemini_enforces_max_tool_call_budget(seeded_db: Session) -> None:
+    ctx = ToolExecutionContext(db=seeded_db, settings=_gemini_settings(), model_manager=None)
+    seven_calls = [
+        ("get_fleet_overview", {}, None),
+        ("get_machine_status", {"machine_code": "FD001-E001"}, None),
+        ("get_machine_predictions", {"machine_code": "FD001-E001"}, None),
+        ("get_machine_readings", {"machine_code": "FD001-E001"}, None),
+        ("get_machine_anomalies", {"machine_code": "FD001-E001"}, None),
+        ("get_machine_alerts", {"machine_code": "FD001-E001"}, None),
+        ("get_model_metadata", {}, None),
+    ]
+    client = MagicMock()
+    client.models.generate_content.side_effect = [
+        _gemini_response(function_calls=seven_calls),
+        _gemini_response(
+            text=json.dumps(
+                {
+                    "answer": "Summary using the first six backend evidence items.",
+                    "cited_evidence_ids": ["E1", "E2"],
+                    "insufficient_evidence": False,
+                }
+            )
+        ),
+    ]
+    resp = answer_question(
+        {"question": "Check FD001-E001 thoroughly"},
+        ctx,
+        provider=GeminiProvider(api_key=_TEST_KEY, model=DEFAULT_GEMINI_MODEL, client=client),
+    )
+    assert resp.status == "success"
+    assert client.models.generate_content.call_count == 2
+    fr_parts = client.models.generate_content.call_args_list[1].kwargs["contents"][2].parts
+    assert len(fr_parts) == 7
+    assert fr_parts[6].function_response.response["error_code"] == "tool_budget_exceeded"
+    final_cfg = client.models.generate_content.call_args_list[1].kwargs["config"]
+    assert final_cfg.tool_config.function_calling_config.mode.name == "NONE"
+
+
+def test_orchestrator_gemini_machine_specific_keeps_selected_context(seeded_db: Session) -> None:
+    ctx = ToolExecutionContext(db=seeded_db, settings=_gemini_settings(), model_manager=None)
+    client = MagicMock()
+    client.models.generate_content.side_effect = [
+        _gemini_response(
+            function_calls=[("get_machine_status", {"machine_code": "FD001-E001"}, None)]
+        ),
+        _gemini_response(
+            text=json.dumps(
+                {
+                    "answer": "FD001-E001 is critical with predicted RUL 18.5 cycles.",
+                    "cited_evidence_ids": ["E1"],
+                    "insufficient_evidence": False,
+                }
+            )
+        ),
+    ]
+    resp = answer_question(
+        {
+            "question": "Explain the health and remaining useful life of FD001-E001.",
+            "machine_code": "FD001-E001",
+        },
+        ctx,
+        provider=GeminiProvider(api_key=_TEST_KEY, model=DEFAULT_GEMINI_MODEL, client=client),
+    )
+    assert resp.status == "success"
+    first_prompt = (
+        client.models.generate_content.call_args_list[0].kwargs["contents"][0].parts[0].text
+    )
+    assert "SELECTED UI CONTEXT: machine_code=FD001-E001" in first_prompt
+    assert "SCOPE NOTE" not in first_prompt

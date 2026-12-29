@@ -346,7 +346,7 @@ class Settings(BaseSettings):
     def effective_assistant_model(self) -> str | None:
         if self.assistant_provider == "gemini":
             return self.gemini_model or self.assistant_model or DEFAULT_GEMINI_MODEL
-        return self.assistant_model or self.gemini_model
+        return self.assistant_model
 
     @property
     def effective_expose_health_details(self) -> bool:

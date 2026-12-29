@@ -302,6 +302,7 @@ def _settings(docs_dir: Path) -> Settings:
 
 def test_assistant_config_defaults_and_validation() -> None:
     cfg = Settings(
+        _env_file=None,
         app_env="development",
         auth_enabled=False,
         database_url="sqlite:///:memory:",

@@ -35,6 +35,7 @@ def _msgs() -> list[LLMMessage]:
 
 def test_disabled_provider_makes_zero_http_requests() -> None:
     cfg = Settings(
+        _env_file=None,
         app_env="development",
         auth_enabled=False,
         database_url="sqlite:///:memory:",
@@ -54,6 +55,7 @@ def test_provider_configuration_errors_never_crash_startup() -> None:
     # Missing API key
     p_no_key = build_provider_from_settings(
         Settings(
+            _env_file=None,
             app_env="development",
             auth_enabled=False,
             database_url="sqlite:///:memory:",
@@ -70,6 +72,7 @@ def test_provider_configuration_errors_never_crash_startup() -> None:
     # Missing model
     p_no_model = build_provider_from_settings(
         Settings(
+            _env_file=None,
             app_env="development",
             auth_enabled=False,
             database_url="sqlite:///:memory:",
@@ -88,6 +91,7 @@ def test_provider_configuration_errors_never_crash_startup() -> None:
     # Valid config returns OpenAICompatibleProvider
     p_ok = build_provider_from_settings(
         Settings(
+            _env_file=None,
             app_env="development",
             auth_enabled=False,
             database_url="sqlite:///:memory:",
