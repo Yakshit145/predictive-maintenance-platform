@@ -1,0 +1,37 @@
+[project]
+name = "predictive-maintenance-platform"
+version = "0.2.0"
+description = "AI-Powered Predictive Maintenance & Failure Early Warning Platform (NASA C-MAPSS)"
+requires-python = ">=3.11,<3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-v --tb=short"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = [
+    "/.git",
+    "/.venv",
+    "/data",
+    "/artifacts",
+    "__pycache__",
+]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "B",
+    "UP",
+    "SIM",
+]
+ignore = []
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

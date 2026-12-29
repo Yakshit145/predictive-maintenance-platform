@@ -1,0 +1,39 @@
+# Non-secret default application configuration.
+# Environment variables override these defaults where supported.
+
+dataset:
+  name: "NASA C-MAPSS Turbofan Engine Degradation Simulation Data Set"
+  archive_url: "https://data.nasa.gov/docs/legacy/CMAPSSData.zip"
+  default_subset: "FD001"
+  supported_subsets:
+    FD001:
+      train_file: "train_FD001.txt"
+      test_file: "test_FD001.txt"
+      rul_file: "RUL_FD001.txt"
+    FD002:
+      train_file: "train_FD002.txt"
+      test_file: "test_FD002.txt"
+      rul_file: "RUL_FD002.txt"
+    FD003:
+      train_file: "train_FD003.txt"
+      test_file: "test_FD003.txt"
+      rul_file: "RUL_FD003.txt"
+    FD004:
+      train_file: "train_FD004.txt"
+      test_file: "test_FD004.txt"
+      rul_file: "RUL_FD004.txt"
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  interim_dir: "data/interim"
+  request_timeout_seconds: 120
+
+ml_defaults:
+  rul_cap_cycles: 125
+
+alerts:
+  # Configurable heuristic thresholds (not scientifically validated failure limits)
+  rul_healthy_min: 50
+  rul_warning_min: 20
+  anomaly_consecutive_required: 2
+  anomaly_alert_severity: "warning"
+  cooldown_cycles: 0

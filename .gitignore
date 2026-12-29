@@ -1,0 +1,59 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Raw, processed & interim datasets (recursive)
+data/raw/**
+!data/raw/
+!data/raw/.gitkeep
+data/processed/**
+!data/processed/
+!data/processed/.gitkeep
+data/interim/**
+!data/interim/
+!data/interim/.gitkeep
+
+# Generated model artifacts (recursive across rul/, anomaly/, and versions)
+artifacts/**
+!artifacts/
+!artifacts/.gitkeep
+!artifacts/rul/
+!artifacts/rul/.gitkeep
+!artifacts/anomaly/
+!artifacts/anomaly/.gitkeep
+
+# Python caches, test & lint outputs
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local databases, logs & temporary files
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.tmp
+*.temp
+tmp/
+.DS_Store
+Thumbs.db
+
+# VS Code: keep shared workspace settings, ignore personal/local state
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# Jupyter checkpoints
+.ipynb_checkpoints/

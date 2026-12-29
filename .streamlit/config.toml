@@ -1,0 +1,53 @@
+# Default Dark Industrial theme (prevents white flash on first paint).
+# Streamlit 1.69+ dual-theme sections provide native Light & Dark palettes
+# for canvas dataframes, headers, borders, and native widgets.
+# In-app sidebar toggle handles dynamic session-level switching.
+
+[theme]
+base = "dark"
+primaryColor = "#3B82F6"
+backgroundColor = "#0B0F14"
+secondaryBackgroundColor = "#121821"
+textColor = "#E6EDF3"
+borderColor = "#253041"
+dataframeBorderColor = "#253041"
+dataframeHeaderBackgroundColor = "#18202C"
+dataframeHeaderTextColor = "#E6EDF3"
+
+[theme.dark]
+primaryColor = "#3B82F6"
+backgroundColor = "#0B0F14"
+secondaryBackgroundColor = "#121821"
+textColor = "#E6EDF3"
+borderColor = "#253041"
+dataframeBorderColor = "#253041"
+dataframeHeaderBackgroundColor = "#18202C"
+dataframeHeaderTextColor = "#E6EDF3"
+
+[theme.dark.sidebar]
+backgroundColor = "#121821"
+secondaryBackgroundColor = "#18202C"
+textColor = "#E6EDF3"
+borderColor = "#253041"
+
+[theme.light]
+primaryColor = "#2563EB"
+backgroundColor = "#F4F6F9"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#111827"
+borderColor = "#D5DCE4"
+dataframeBorderColor = "#D5DCE4"
+dataframeHeaderBackgroundColor = "#EDF1F5"
+dataframeHeaderTextColor = "#111827"
+
+[theme.light.sidebar]
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#EDF1F5"
+textColor = "#111827"
+borderColor = "#D5DCE4"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

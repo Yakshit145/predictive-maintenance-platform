@@ -1,0 +1,6 @@
+# Umbrella runtime requirements (backward-compatible for local .venv & full test suite)
+# For container builds, install only the matching service file:
+#   requirements-backend.txt | requirements-simulator.txt | requirements-dashboard.txt
+-r requirements-backend.txt
+-r requirements-simulator.txt
+-r requirements-dashboard.txt

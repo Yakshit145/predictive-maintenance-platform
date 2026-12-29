@@ -1,0 +1,327 @@
+# Local Docker Compose stack (Phase 7C) — 5 services, 2 isolated networks.
+# Usage (from repository root with a local .env file):
+#   docker compose --env-file .env up -d
+#   docker compose --env-file .env ps
+#   docker compose --env-file .env down          # preserves pgdata volume
+#
+# Security guarantees:
+#   - PostgreSQL has NO host port published by default and sits strictly on internal db_net.
+#   - simulator and dashboard sit strictly on app_net (zero route to PostgreSQL).
+#   - All models and datasets are mounted read-only; fail fast if missing (create_host_path: false).
+#   - Host API/UI ports bind strictly to 127.0.0.1.
+
+name: pdm-platform
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-pdm_db}"
+      POSTGRES_USER: "${POSTGRES_USER:-pdm_user}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - db_net
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    logging: *default-logging
+
+  migrate:
+    image: pdm-backend:7b
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: "${APP_ENV:-development}"
+      DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-pdm_user}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-pdm_db}"
+      DATASET_SUBSET: "${DATASET_SUBSET:-FD001}"
+      DATASET_PROCESSED_DIR: /app/data/processed
+      ARTIFACTS_DIR: /app/artifacts
+      ACTIVE_RUL_VERSION: "${ACTIVE_RUL_VERSION:-rul-FD001-v1}"
+      ACTIVE_ANOMALY_VERSION: "${ACTIVE_ANOMALY_VERSION:-anom-FD001-v1}"
+      SIM_DEFAULT_INTERVAL_MS: "${SIM_DEFAULT_INTERVAL_MS:-1000}"
+      # Phase E2–E3 Auth (set AUTH_ENABLED=true with SESSION_SECRET to enable Login & RBAC in backend and dashboard)
+      AUTH_ENABLED: "${AUTH_ENABLED:-false}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      SESSION_SECRET_PREVIOUS: "${SESSION_SECRET_PREVIOUS:-}"
+      SESSION_TTL_HOURS: "${SESSION_TTL_HOURS:-24}"
+      SESSION_COOKIE_SAMESITE: "${SESSION_COOKIE_SAMESITE:-lax}"
+      SIMULATOR_API_KEY_HASH: "${SIMULATOR_API_KEY_HASH:-}"
+      SIMULATOR_API_KEY: "${SIMULATOR_API_KEY:-}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      GOOGLE_REDIRECT_URI: "${GOOGLE_REDIRECT_URI:-}"
+      GOOGLE_ALLOWED_REDIRECT_URIS: "${GOOGLE_ALLOWED_REDIRECT_URIS:-}"
+    volumes:
+      - type: bind
+        source: ./artifacts/rul/rul-FD001-v1
+        target: /app/artifacts/rul/rul-FD001-v1
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./artifacts/anomaly/anom-FD001-v1
+        target: /app/artifacts/anomaly/anom-FD001-v1
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/processed/test_FD001_validated.csv
+        target: /app/data/processed/test_FD001_validated.csv
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/processed/ml_reports/rul_test_evaluation_FD001.json
+        target: /app/data/processed/ml_reports/rul_test_evaluation_FD001.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/processed/ml_reports/anomaly_test_diagnostic_FD001.json
+        target: /app/data/processed/ml_reports/anomaly_test_diagnostic_FD001.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/processed/ml_reports/rul_test_last_cycle_predictions_FD001.csv
+        target: /app/data/processed/ml_reports/rul_test_last_cycle_predictions_FD001.csv
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/processed/ml_reports/rul_test_trajectory_predictions_FD001.csv
+        target: /app/data/processed/ml_reports/rul_test_trajectory_predictions_FD001.csv
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - sh
+      - -c
+      - >-
+        set -e;
+        for f in
+        /app/artifacts/rul/rul-FD001-v1/manifest.json
+        /app/artifacts/anomaly/anom-FD001-v1/manifest.json
+        /app/data/processed/test_FD001_validated.csv
+        /app/data/processed/ml_reports/rul_test_evaluation_FD001.json
+        /app/data/processed/ml_reports/anomaly_test_diagnostic_FD001.json
+        /app/data/processed/ml_reports/rul_test_last_cycle_predictions_FD001.csv
+        /app/data/processed/ml_reports/rul_test_trajectory_predictions_FD001.csv;
+        do test -s "$$f" || { echo "ERROR: Missing or empty required seed file: $$f" >&2; exit 1; }; done;
+        alembic -c backend/alembic.ini upgrade head && python -m backend.app.db.seed
+    networks:
+      - db_net
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+
+  backend:
+    image: pdm-backend:7b
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: "${APP_ENV:-development}"
+      EXPOSE_HEALTH_DETAILS: "${EXPOSE_HEALTH_DETAILS:-false}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      BACKEND_HOST: "0.0.0.0"
+      BACKEND_PORT: "8000"
+      DASHBOARD_ORIGINS: "${DASHBOARD_ORIGINS:-http://localhost:8501,http://127.0.0.1:8501}"
+      DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-pdm_user}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-pdm_db}"
+      DB_CONNECT_TIMEOUT_S: "${DB_CONNECT_TIMEOUT_S:-5}"
+      DB_POOL_SIZE: "${DB_POOL_SIZE:-5}"
+      DB_MAX_OVERFLOW: "${DB_MAX_OVERFLOW:-10}"
+      DB_POOL_RECYCLE_S: "${DB_POOL_RECYCLE_S:-1800}"
+      DATASET_SUBSET: "${DATASET_SUBSET:-FD001}"
+      DATASET_PROCESSED_DIR: /app/data/processed
+      ARTIFACTS_DIR: /app/artifacts
+      ACTIVE_RUL_VERSION: "${ACTIVE_RUL_VERSION:-rul-FD001-v1}"
+      ACTIVE_ANOMALY_VERSION: "${ACTIVE_ANOMALY_VERSION:-anom-FD001-v1}"
+      EXPECTED_RUL_MANIFEST_SHA256: "${EXPECTED_RUL_MANIFEST_SHA256:-}"
+      EXPECTED_ANOMALY_MANIFEST_SHA256: "${EXPECTED_ANOMALY_MANIFEST_SHA256:-}"
+      LOAD_MODELS_ON_STARTUP: "true"
+      RUL_HEALTHY_MIN: "${RUL_HEALTHY_MIN:-50}"
+      RUL_WARNING_MIN: "${RUL_WARNING_MIN:-20}"
+      ANOMALY_CONSECUTIVE_REQUIRED: "${ANOMALY_CONSECUTIVE_REQUIRED:-2}"
+      ANOMALY_ALERT_SEVERITY: "${ANOMALY_ALERT_SEVERITY:-warning}"
+      ALERT_COOLDOWN_CYCLES: "${ALERT_COOLDOWN_CYCLES:-0}"
+      SIM_DEFAULT_INTERVAL_MS: "${SIM_DEFAULT_INTERVAL_MS:-1000}"
+      # Phase E2–E3 Auth (set AUTH_ENABLED=true with SESSION_SECRET to enable Login & RBAC in backend and dashboard)
+      AUTH_ENABLED: "${AUTH_ENABLED:-false}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      SESSION_SECRET_PREVIOUS: "${SESSION_SECRET_PREVIOUS:-}"
+      SESSION_TTL_HOURS: "${SESSION_TTL_HOURS:-24}"
+      SESSION_COOKIE_SAMESITE: "${SESSION_COOKIE_SAMESITE:-lax}"
+      SIMULATOR_API_KEY_HASH: "${SIMULATOR_API_KEY_HASH:-}"
+      SIMULATOR_API_KEY: "${SIMULATOR_API_KEY:-}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      GOOGLE_REDIRECT_URI: "${GOOGLE_REDIRECT_URI:-}"
+      GOOGLE_ALLOWED_REDIRECT_URIS: "${GOOGLE_ALLOWED_REDIRECT_URIS:-}"
+      # Phase E5.3 — Optional AI Assistant (backend-only; disabled by default; NEVER passed to dashboard/migrate)
+      ASSISTANT_ENABLED: "${ASSISTANT_ENABLED:-false}"
+      ASSISTANT_PROVIDER: "${ASSISTANT_PROVIDER:-disabled}"
+      ASSISTANT_API_BASE_URL: "${ASSISTANT_API_BASE_URL:-}"
+      ASSISTANT_API_KEY: "${ASSISTANT_API_KEY:-}"
+      ASSISTANT_MODEL: "${ASSISTANT_MODEL:-}"
+      ASSISTANT_TIMEOUT_S: "${ASSISTANT_TIMEOUT_S:-25.0}"
+      ASSISTANT_MAX_TOKENS: "${ASSISTANT_MAX_TOKENS:-1000}"
+      ASSISTANT_RATE_LIMIT_PER_MIN: "${ASSISTANT_RATE_LIMIT_PER_MIN:-20}"
+      ASSISTANT_CONVERSATION_TTL_S: "${ASSISTANT_CONVERSATION_TTL_S:-3600}"
+      ASSISTANT_MAX_TURNS: "${ASSISTANT_MAX_TURNS:-8}"
+      ASSISTANT_MAX_HISTORY_CHARS: "${ASSISTANT_MAX_HISTORY_CHARS:-6000}"
+      ASSISTANT_MAX_CONVERSATIONS_PER_USER: "${ASSISTANT_MAX_CONVERSATIONS_PER_USER:-10}"
+      ASSISTANT_MAX_TOTAL_CONVERSATIONS: "${ASSISTANT_MAX_TOTAL_CONVERSATIONS:-500}"
+    volumes:
+      - type: bind
+        source: ./artifacts/rul/rul-FD001-v1
+        target: /app/artifacts/rul/rul-FD001-v1
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./artifacts/anomaly/anom-FD001-v1
+        target: /app/artifacts/anomaly/anom-FD001-v1
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${BACKEND_PORT_HOST:-8000}:8000"
+    networks:
+      - db_net
+      - app_net
+    mem_limit: 1024m
+    stop_grace_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 25s
+    logging: *default-logging
+
+  simulator:
+    image: pdm-simulator:7b
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.simulator
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_API_URL: "http://backend:8000"
+      SIM_DATASET_PATH: /app/data/processed/test_FD001_validated.csv
+      SIM_SUBSET: "${SIM_SUBSET:-FD001}"
+      SIM_POLL_INTERVAL_S: "${SIM_POLL_INTERVAL_S:-1.0}"
+      SIM_MAX_CONCURRENCY: "${SIM_MAX_CONCURRENCY:-10}"
+      SIM_REQUEST_TIMEOUT_S: "${SIM_REQUEST_TIMEOUT_S:-10.0}"
+      SIM_MAX_RETRIES: "${SIM_MAX_RETRIES:-3}"
+      SIM_BACKOFF_BASE_S: "${SIM_BACKOFF_BASE_S:-0.25}"
+      SIM_BACKOFF_MAX_S: "${SIM_BACKOFF_MAX_S:-10.0}"
+      SIM_SHUTDOWN_GRACE_S: "${SIM_SHUTDOWN_GRACE_S:-10.0}"
+      SIM_LOG_LEVEL: "${SIM_LOG_LEVEL:-INFO}"
+      SIM_API_KEY: "${SIM_API_KEY:-}"
+    volumes:
+      # Strictly sensor CSV only — NEVER mount RUL_FD001.txt or offline evaluation labels.
+      - type: bind
+        source: ./data/processed/test_FD001_validated.csv
+        target: /app/data/processed/test_FD001_validated.csv
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - app_net
+    mem_limit: 256m
+    stop_grace_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+
+  dashboard:
+    image: pdm-dashboard:7b
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dashboard
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_API_URL: "http://backend:8000"
+      DASHBOARD_AUTH_ENABLED: "${AUTH_ENABLED:-false}"
+      DASHBOARD_API_TIMEOUT_S: "${DASHBOARD_API_TIMEOUT_S:-10.0}"
+      DASHBOARD_ASSISTANT_TIMEOUT_S: "${DASHBOARD_ASSISTANT_TIMEOUT_S:-35.0}"
+      DASHBOARD_DEFAULT_REFRESH_S: "${DASHBOARD_DEFAULT_REFRESH_S:-3}"
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT_HOST:-8501}:8501"
+    networks:
+      - app_net
+    mem_limit: 512m
+    stop_grace_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    logging: *default-logging
+
+networks:
+  db_net:
+    driver: bridge
+    internal: true
+  app_net:
+    driver: bridge
+
+volumes:
+  pgdata:

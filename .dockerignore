@@ -1,0 +1,43 @@
+# Version control & editor metadata
+.git
+.github
+.vscode
+.idea
+
+# Virtual environments
+.venv
+venv
+env
+
+# Secrets & local environment files (never bake into image layers)
+.env
+.env.*
+
+# Python bytecode & caches
+__pycache__
+**/__pycache__
+*.py[cod]
+*$py.class
+*.egg-info
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+htmlcov
+
+# Local datasets & generated model artifacts (root-anchored so backend/app/data/ IS included!)
+/data
+/artifacts
+
+# Local databases, logs, temp outputs & docs
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.tmp
+*.temp
+/tmp
+/tests
+README.md
+.DS_Store
+Thumbs.db

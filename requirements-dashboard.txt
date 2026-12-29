@@ -1,0 +1,8 @@
+# Streamlit Dashboard runtime dependencies (REST-only; zero DB/ML/simulator libs)
+pandas>=2.2,<3.0
+pydantic>=2.8,<3.0
+pydantic-settings>=2.4,<3.0
+streamlit>=1.40,<2.0
+plotly>=5.24,<6.0
+requests>=2.32,<3.0
+python-dotenv>=1.0,<2.0

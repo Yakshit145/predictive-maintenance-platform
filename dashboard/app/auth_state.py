@@ -1,0 +1,153 @@
+"""Per-user in-memory authentication state helpers backed strictly by FastAPI.
+
+Tokens are stored ONLY in st.session_state (server RAM per Streamlit WebSocket tab)
+and sent via Authorization: Bearer headers. Never placed in URLs, query params,
+localStorage, cookies, or shared caches.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import streamlit as st
+
+from dashboard.app.api_client import ApiClientError, DashboardApiClient
+from dashboard.app.components.assistant_ui import clear_assistant_state
+from dashboard.app.components.styles import clear_session_cache
+
+AUTH_TOKEN_KEY = "pdm_auth_token"
+AUTH_USER_KEY = "pdm_auth_user"
+AUTH_NOTICE_KEY = "pdm_auth_notice"
+AUTH_VIEW_KEY = "pdm_auth_view"
+AUTH_OAUTH_CACHE_KEY = "_pdm_google_oauth_status"
+
+
+def get_auth_token() -> str | None:
+    raw = st.session_state.get(AUTH_TOKEN_KEY)
+    return str(raw).strip() if raw else None
+
+
+def get_current_user() -> dict[str, Any] | None:
+    user = st.session_state.get(AUTH_USER_KEY)
+    return user if isinstance(user, dict) else None
+
+
+def is_authenticated() -> bool:
+    return bool(get_auth_token() and get_current_user())
+
+
+def get_user_role() -> str:
+    user = get_current_user()
+    return str(user.get("role") or "user").lower() if user else "anonymous"
+
+
+def is_admin() -> bool:
+    return is_authenticated() and get_user_role() == "admin"
+
+
+def sync_client_auth_token(client: DashboardApiClient) -> None:
+    """Keep the per-user DashboardApiClient Authorization header synchronized."""
+    client.set_auth_token(get_auth_token())
+
+
+def store_authenticated_session(client: DashboardApiClient, auth_response: dict[str, Any]) -> None:
+    """Save session token and backend user profile after login/register (never passwords)."""
+    token = str(auth_response.get("session_token") or "").strip()
+    user = auth_response.get("user")
+    if not token or not isinstance(user, dict):
+        raise ValueError("Backend authentication response is missing session_token or user.")
+    # Always wipe any previous user's per-session TTL cache & assistant chat state!
+    clear_assistant_state(clear_cached_status=True)
+    clear_session_cache()
+    st.session_state[AUTH_TOKEN_KEY] = token
+    st.session_state[AUTH_USER_KEY] = {
+        "id": user.get("id"),
+        "email": user.get("email"),
+        "display_name": user.get("display_name"),
+        "role": user.get("role"),
+        "is_active": user.get("is_active"),
+        "email_verified": user.get("email_verified"),
+    }
+    st.session_state.pop(AUTH_NOTICE_KEY, None)
+    client.set_auth_token(token)
+
+
+def clear_authenticated_session(
+    client: DashboardApiClient,
+    *,
+    notice: str | None = None,
+) -> None:
+    """Purge all local authentication state, assistant chat state, and cached API responses."""
+    st.session_state.pop(AUTH_TOKEN_KEY, None)
+    st.session_state.pop(AUTH_USER_KEY, None)
+    clear_assistant_state(clear_cached_status=True)
+    clear_session_cache()
+    client.clear_auth_token()
+    if notice:
+        st.session_state[AUTH_NOTICE_KEY] = notice
+
+
+def validate_active_session(client: DashboardApiClient) -> bool:
+    """Validate stored Bearer token against FastAPI /api/v1/auth/me (never shared-cached)."""
+    token = get_auth_token()
+    if not token:
+        return False
+    client.set_auth_token(token)
+    try:
+        user = client.get_me()
+    except ApiClientError as err:
+        if err.status_code == 401:
+            msg = (
+                "Your account is inactive or unavailable. Please contact an administrator."
+                if err.code == "account_inactive"
+                else "Your session has expired or was revoked. Please sign in again."
+            )
+            clear_authenticated_session(client, notice=msg)
+            return False
+        # Do NOT forcibly log users out on transient backend blips; surface error cleanly.
+        raise
+    st.session_state[AUTH_USER_KEY] = {
+        "id": user.get("id"),
+        "email": user.get("email"),
+        "display_name": user.get("display_name"),
+        "role": user.get("role"),
+        "is_active": user.get("is_active"),
+        "email_verified": user.get("email_verified"),
+    }
+    return True
+
+
+def perform_logout(client: DashboardApiClient) -> tuple[bool, str | None]:
+    """Call FastAPI /api/v1/auth/logout before clearing local state.
+
+    Returns (succeeded, error_message). If the backend confirms logout (200) or reports
+    the session is already invalid/revoked/expired (401), local state is cleared.
+    """
+    sync_client_auth_token(client)
+    try:
+        client.logout()
+    except ApiClientError as err:
+        if err.status_code == 401:
+            clear_authenticated_session(
+                client,
+                notice="Your session had already ended. You have been signed out.",
+            )
+            return True, None
+        # Do NOT claim logout succeeded if backend did not confirm it!
+        return False, f"Logout failed ({err.code}): {err.message}"
+
+    clear_authenticated_session(client, notice="You have been signed out securely.")
+    return True, None
+
+
+def handle_protected_api_error(client: DashboardApiClient, err: ApiClientError) -> bool:
+    """If a protected request returns 401, clear session & return True so caller reruns."""
+    if err.status_code == 401 and get_auth_token():
+        msg = (
+            "Your account is inactive or unavailable."
+            if err.code == "account_inactive"
+            else "Your session expired or was revoked. Please sign in again."
+        )
+        clear_authenticated_session(client, notice=msg)
+        return True
+    return False

@@ -1,0 +1,50 @@
+# FastAPI Backend + Alembic Migration & Seed Image (Python 3.11 slim, non-root)
+# Runtime mounts expected in Phase 7C (read-only):
+#   /app/artifacts        -> frozen rul-FD001-v1 and anom-FD001-v1 bundles
+#   /app/data/processed   -> validated test CSV and offline evaluation reports (for seeding)
+
+FROM python:3.11-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Create non-root runtime user (UID/GID 10001)
+RUN groupadd --system --gid 10001 appgroup \
+    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /home/appuser --shell /usr/sbin/nologin appuser
+
+# Install strictly backend dependencies before copying source for optimal layer caching
+COPY requirements-backend.txt ./
+RUN pip install --no-cache-dir -r requirements-backend.txt \
+    && pip check
+
+# Copy application source, shared ML runtime modules, configs & version-controlled benchmark JSON
+COPY --chown=10001:10001 backend ./backend
+COPY --chown=10001:10001 ml ./ml
+COPY --chown=10001:10001 configs ./configs
+# Copy only allowlisted project documentation read-only for assistant docs retrieval (Phase E5.2)
+COPY --chown=0:10001 docs/ml_methodology.md docs/data_pipeline.md docs/authentication.md docs/deployment.md ./docs/
+RUN chmod 0555 /app/docs && chmod 0444 /app/docs/*.md
+
+# Create mount points owned by non-root user (zero datasets or model binaries baked in)
+RUN mkdir -p /app/artifacts /app/data/processed \
+    && chown -R 10001:10001 /app/artifacts /app/data
+
+USER 10001:10001
+
+ENV HOME=/home/appuser \
+    BACKEND_HOST=0.0.0.0 \
+    BACKEND_PORT=8000 \
+    ARTIFACTS_DIR=/app/artifacts \
+    DATASET_PROCESSED_DIR=/app/data/processed
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)"]
+
+# Exec form so SIGTERM reaches uvicorn directly for graceful shutdown
+CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

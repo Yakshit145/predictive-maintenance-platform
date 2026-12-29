@@ -1,0 +1,37 @@
+# Standalone Virtual Sensor Simulator Image (REST-only, Python 3.11 slim, non-root)
+# Runtime mount expected in Phase 7C (read-only):
+#   /app/data/processed/test_FD001_validated.csv -> sensor observations only (never RUL_FD001.txt)
+
+FROM python:3.11-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Create non-root runtime user (UID/GID 10001)
+RUN groupadd --system --gid 10001 simgroup \
+    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /home/simuser --shell /usr/sbin/nologin simuser
+
+# Install strictly simulator dependencies (zero DB, ML, or UI libraries)
+COPY requirements-simulator.txt ./
+RUN pip install --no-cache-dir -r requirements-simulator.txt \
+    && pip check
+
+# Copy strictly simulator source code (zero backend, ml, or dashboard code)
+COPY --chown=10001:10001 simulator ./simulator
+
+# Create read-only dataset mount point owned by non-root user
+RUN mkdir -p /app/data/processed \
+    && chown -R 10001:10001 /app/data
+
+USER 10001:10001
+
+ENV HOME=/home/simuser \
+    BACKEND_API_URL=http://backend:8000 \
+    SIM_DATASET_PATH=/app/data/processed/test_FD001_validated.csv
+
+# Exec form so SIGTERM reaches Python directly and drains in-flight HTTP ticks cleanly
+CMD ["python", "-m", "simulator.app.main"]
