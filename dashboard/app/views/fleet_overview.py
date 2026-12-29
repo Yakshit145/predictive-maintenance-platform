@@ -39,10 +39,12 @@ from dashboard.app.formatting import (
     build_machine_code_map,
     fmt_int,
     fmt_number,
+    fmt_threshold,
     fmt_utc,
     format_anomaly_label,
     format_health_label,
     resolve_machine_code,
+    resolve_rul_thresholds,
     strip_ground_truth_fields,
 )
 
@@ -76,6 +78,22 @@ def render() -> None:
         render_api_error(err, context="loading fleet overview")
         return
 
+    alert_cfg_error: ApiClientError | None = None
+    try:
+        alert_cfg = cached_session_fetch(
+            "alerts_config", client.get_alerts_config, ttl_seconds=60.0
+        )
+    except ApiClientError as err:
+        if err.status_code == 401:
+            render_api_error(err, context="loading alert thresholds")
+            return
+        alert_cfg = None
+        alert_cfg_error = err
+
+    healthy_min, warning_min, thresholds_fallback = resolve_rul_thresholds(alert_cfg)
+    h_txt = fmt_threshold(healthy_min)
+    w_txt = fmt_threshold(warning_min)
+
     machines = strip_ground_truth_fields(machines_resp.get("items") or [])
     code_map = build_machine_code_map(machines)
     active_alerts = alerts_resp.get("items") or []
@@ -94,19 +112,19 @@ def render() -> None:
             {
                 "label": "Healthy",
                 "value": fmt_int(overview.get("healthy")),
-                "subtitle": "Observed · RUL > 50 cyc",
+                "subtitle": f"Observed · RUL > {h_txt} cyc",
                 "accent_color": SEMANTIC["healthy"],
             },
             {
                 "label": "Warning",
                 "value": fmt_int(overview.get("warning")),
-                "subtitle": "Observed · 20 < RUL ≤ 50",
+                "subtitle": f"Observed · {w_txt} < RUL ≤ {h_txt}",
                 "accent_color": SEMANTIC["warning"],
             },
             {
                 "label": "Critical",
                 "value": fmt_int(overview.get("critical")),
-                "subtitle": "Observed · RUL ≤ 20 cyc",
+                "subtitle": f"Observed · RUL ≤ {w_txt} cyc",
                 "accent_color": SEMANTIC["critical"],
             },
             {
@@ -183,6 +201,17 @@ def render() -> None:
         ]
     )
 
+    if alert_cfg_error is not None:
+        st.caption(
+            f"Note: Could not fetch configured alert thresholds ({alert_cfg_error.code}). "
+            f"Displaying fallback bounds ({h_txt}/{w_txt} cyc)."
+        )
+    elif thresholds_fallback:
+        st.caption(
+            f"Note: Backend alert thresholds were missing or invalid. "
+            f"Displaying fallback bounds ({h_txt}/{w_txt} cyc)."
+        )
+
     # --- Visualizations ---
     c_left, c_mid, c_right = st.columns([1, 1.1, 1.35])
     with c_left:
@@ -192,7 +221,12 @@ def render() -> None:
         )
     with c_mid:
         st.plotly_chart(
-            build_rul_distribution_histogram(machines, theme_mode=theme_mode),
+            build_rul_distribution_histogram(
+                machines,
+                healthy_min=healthy_min,
+                warning_min=warning_min,
+                theme_mode=theme_mode,
+            ),
             use_container_width=True,
         )
     with c_right:

@@ -454,3 +454,62 @@ class DashboardApiClient:
     def reset_assistant_conversation(self, conversation_id: str) -> dict[str, Any]:
         safe_id = quote(str(conversation_id).strip(), safe="")
         return self._request("POST", f"/api/v1/assistant/conversations/{safe_id}/reset")
+
+    # --- Phase E8.3 Administration Endpoints (Admin Only) ---
+    def get_admin_users(
+        self,
+        *,
+        role: str | None = None,
+        is_active: bool | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/api/v1/admin/users",
+            params={
+                "role": role,
+                "is_active": is_active,
+                "limit": limit,
+                "offset": offset,
+            },
+        )
+
+    def update_admin_user_status(self, user_id: int, *, is_active: bool) -> dict[str, Any]:
+        return self._request(
+            "PATCH",
+            f"/api/v1/admin/users/{user_id}/status",
+            json_body={"is_active": is_active},
+        )
+
+    def update_admin_user_role(self, user_id: int, *, role: str) -> dict[str, Any]:
+        return self._request(
+            "PATCH",
+            f"/api/v1/admin/users/{user_id}/role",
+            json_body={"role": role},
+        )
+
+    def get_admin_audit_logs(
+        self,
+        *,
+        action: str | None = None,
+        outcome: str | None = None,
+        actor_user_id: int | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            "/api/v1/admin/audit-logs",
+            params={
+                "action": action,
+                "outcome": outcome,
+                "actor_user_id": actor_user_id,
+                "created_from": created_from,
+                "created_to": created_to,
+                "limit": limit,
+                "offset": offset,
+            },
+        )

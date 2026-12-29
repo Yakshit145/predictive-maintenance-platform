@@ -99,9 +99,40 @@ def test_run_preprocessing_isolates_test_labels_and_writes_report(tmp_path: Path
     assert len(traj_labels) == 5
 
 
-def test_load_dataset_config_rejects_unknown_subset() -> None:
+def test_load_dataset_config_rejects_unknown_subset(tmp_path: Path) -> None:
     with pytest.raises(DataPipelineError, match="Unsupported dataset subset"):
-        load_dataset_config(subset="FD999")
+        load_dataset_config(subset="FD999", project_root=tmp_path)
+
+
+def test_load_dataset_config_does_not_leak_dotenv_into_os_environ(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import os
+
+    _clear_dataset_env(monkeypatch)
+    monkeypatch.delenv("SIMULATOR_API_KEY_HASH", raising=False)
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+
+    dotenv_dir = tmp_path / "from_dotenv"
+    env_dir = tmp_path / "from_environ"
+    (tmp_path / ".env").write_text(
+        f"DATASET_DIR={dotenv_dir.as_posix()}\n"
+        "SIMULATOR_API_KEY_HASH=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "SESSION_SECRET=isolated_test_secret_value\n",
+        encoding="utf-8",
+    )
+
+    cfg = load_dataset_config(project_root=tmp_path)
+    assert cfg.raw_dir == dotenv_dir.resolve()
+    assert "DATASET_DIR" not in os.environ
+    assert "SIMULATOR_API_KEY_HASH" not in os.environ
+    assert "SESSION_SECRET" not in os.environ
+
+    # Explicit os.environ still takes precedence over .env
+    monkeypatch.setenv("DATASET_DIR", str(env_dir))
+    cfg_override = load_dataset_config(project_root=tmp_path)
+    assert cfg_override.raw_dir == env_dir.resolve()
+    assert "SIMULATOR_API_KEY_HASH" not in os.environ
 
 
 def _clear_dataset_env(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -136,3 +136,53 @@ def test_populated_charts_sort_cycles_and_label_offline_distinctly() -> None:
     bench_fig = build_rul_cv_benchmark_chart(bench_cands, metric_scope="near_eol_le_125")
     assert list(bench_fig.data[0].y) == ["xgboost__capped_125__inst", "ridge__raw_linear__inst"]
     assert list(bench_fig.data[0].marker.color)[0].lower() == SEMANTIC["healthy"].lower()
+    assert list(bench_fig.data[0].marker.color)[1].lower() == SEMANTIC["idle"].lower()
+
+
+def test_donut_suppresses_labels_for_single_100pct_and_small_slices() -> None:
+    single = build_health_distribution_donut(
+        {"healthy": 100, "warning": 0, "critical": 0, "idle_no_data": 0}
+    )
+    assert list(single.data[0].text) == ["", "", "", ""]
+    assert single.data[0].sort is False
+
+    mixed = build_health_distribution_donut(
+        {"healthy": 90, "warning": 5, "critical": 2, "idle_no_data": 3}
+    )
+    texts = list(mixed.data[0].text)
+    assert texts[0] == "90<br>90%"
+    assert texts[1:] == ["", "", ""]  # 5%, 2%, 3% suppressed (< 8%)
+
+
+def test_rul_histogram_and_history_respect_configured_thresholds() -> None:
+    machines = [
+        {"machine_code": "FD001-E001", "latest_state": {"latest_predicted_rul": 40.0}},
+        {"machine_code": "FD001-E002", "latest_state": {"latest_predicted_rul": 75.0}},
+    ]
+    hist = build_rul_distribution_histogram(machines, healthy_min=65.0, warning_min=32.5)
+    vlines = [s for s in hist.layout.shapes if s.type == "line"]
+    assert sorted(float(s.x0) for s in vlines) == [32.5, 65.0]
+    ann_texts = [a.text for a in hist.layout.annotations]
+    assert "Warning (65)" in ann_texts
+    assert "Critical (32.5)" in ann_texts
+
+    # Invalid inverted thresholds safely fall back to 50 / 20
+    hist_fb = build_rul_distribution_histogram(machines, healthy_min=20.0, warning_min=50.0)
+    vlines_fb = [s for s in hist_fb.layout.shapes if s.type == "line"]
+    assert sorted(float(s.x0) for s in vlines_fb) == [20.0, 50.0]
+
+    preds = [{"id": 1, "cycle": 1, "predicted_rul": 55.0}]
+    rul_hist = build_rul_history_chart(preds, healthy_min=65.0, warning_min=32.5)
+    hlines = [s for s in rul_hist.layout.shapes if s.type == "line"]
+    assert sorted(float(s.y0) for s in hlines) == [32.5, 65.0]
+    assert "Warning (65)" in [a.text for a in rul_hist.layout.annotations]
+    assert "Critical (32.5)" in [a.text for a in rul_hist.layout.annotations]
+
+
+def test_chart_module_uses_semantic_tokens_not_hardcoded_hex() -> None:
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "dashboard/app/components/charts.py"
+    hex_matches = re.findall(r"#[0-9A-Fa-f]{6}", src.read_text(encoding="utf-8"))
+    assert hex_matches == []

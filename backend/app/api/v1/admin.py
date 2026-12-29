@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -82,6 +83,8 @@ def get_admin_audit_logs(
     action: str | None = None,
     outcome: str | None = None,
     actor_user_id: int | None = None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),  # noqa: B008
@@ -92,6 +95,8 @@ def get_admin_audit_logs(
         action=action,
         outcome=outcome,
         actor_user_id=actor_user_id,
+        created_from=created_from,
+        created_to=created_to,
         limit=limit,
         offset=offset,
     )

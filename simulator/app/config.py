@@ -36,6 +36,15 @@ class SimulatorSettings(BaseSettings):
     sim_shutdown_grace_s: float = Field(default=10.0, ge=0.5, le=60.0)
     sim_log_level: str = "INFO"
     sim_api_key: str | None = None
+    sim_heartbeat_path: Path | None = None
+
+    @field_validator("sim_heartbeat_path", mode="before")
+    @classmethod
+    def _blank_heartbeat_to_none(cls, value: str | Path | None) -> Path | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return Path(cleaned) if cleaned else None
 
     @field_validator("sim_api_key", mode="before")
     @classmethod

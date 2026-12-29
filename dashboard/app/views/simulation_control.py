@@ -164,18 +164,31 @@ def render() -> None:
             if not selected_codes:
                 st.warning("Select at least one machine first.")
                 return
+            total = len(selected_codes)
+            progress_bar = st.progress(0.0, text=f"{label}: starting (0/{total})...")
             outcomes: list[dict] = []
-            for code in selected_codes:
-                try:
-                    msg = action_fn(code)
-                    outcomes.append({"ok": True, "text": f"{code}: {msg}"})
-                except ApiClientError as err:
-                    outcomes.append(
-                        {
-                            "ok": False,
-                            "text": f"{code}: {label} failed ({err.code}) — {err.message}",
-                        }
+            try:
+                for idx, code in enumerate(selected_codes, start=1):
+                    progress_bar.progress(
+                        (idx - 1) / total,
+                        text=f"{label}: processing {code} ({idx}/{total})...",
                     )
+                    try:
+                        msg = action_fn(code)
+                        outcomes.append({"ok": True, "text": f"{code}: {msg}"})
+                    except ApiClientError as err:
+                        outcomes.append(
+                            {
+                                "ok": False,
+                                "text": f"{code}: {label} failed ({err.code}) — {err.message}",
+                            }
+                        )
+                    progress_bar.progress(
+                        idx / total,
+                        text=f"{label}: completed {idx}/{total} ({code})",
+                    )
+            finally:
+                progress_bar.empty()
             st.session_state["sim_action_results"] = outcomes
             ok_count = sum(1 for o in outcomes if o["ok"])
             render_toast(f"{label}: {ok_count}/{len(outcomes)} succeeded.")

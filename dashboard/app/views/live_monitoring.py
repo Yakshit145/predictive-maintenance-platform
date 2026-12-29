@@ -34,6 +34,7 @@ from dashboard.app.formatting import (
     fmt_utc,
     format_anomaly_label,
     format_health_label,
+    resolve_rul_thresholds,
     strip_ground_truth_fields,
 )
 
@@ -79,7 +80,6 @@ def render() -> None:
     )
 
     def _render_live_panel() -> None:
-        synced_at = datetime.now(UTC).strftime("%H:%M:%S UTC")
         try:
             # Never cache live telemetry responses across polls.
             overview = client.get_overview()
@@ -91,6 +91,7 @@ def render() -> None:
         except ApiClientError as err:
             render_api_error(err, context="refreshing live telemetry")
             return
+        synced_at = datetime.now(UTC).strftime("%H:%M:%S UTC")
 
         running_count = sum(1 for s in sessions if s.get("status") == "running")
         paused_count = sum(1 for s in sessions if s.get("status") == "paused")
@@ -207,24 +208,49 @@ def render() -> None:
         )
         fc2.markdown("<div style='height:1.68rem;'></div>", unsafe_allow_html=True)
         focus_state = state_by_code.get(focus_code, {})
+        focus_session_id = focus_state.get("active_session_id")
         if fc2.button(
             "Open Machine Details", key="live_open_details_btn", use_container_width=True
         ):
-            navigate_to_machine(focus_code, session_id=focus_state.get("active_session_id"))
+            navigate_to_machine(focus_code, session_id=focus_session_id)
 
         try:
-            preds = strip_ground_truth_fields(
-                (client.get_machine_predictions(focus_code, limit=300)).get("items") or []
+            preds_resp = client.get_machine_predictions(
+                focus_code, session_id=focus_session_id, limit=300
             )
-            anoms = strip_ground_truth_fields(
-                (client.get_machine_anomalies(focus_code, limit=300)).get("items") or []
+            anoms_resp = client.get_machine_anomalies(
+                focus_code, session_id=focus_session_id, limit=300
             )
-            readings = strip_ground_truth_fields(
-                (client.get_machine_readings(focus_code)).get("items") or []
-            )
+            readings_resp = client.get_machine_readings(focus_code, session_id=focus_session_id)
         except ApiClientError as err:
             render_api_error(err, context=f"loading live stream for {focus_code}")
             return
+
+        preds = strip_ground_truth_fields(preds_resp.get("items") or [])
+        anoms = strip_ground_truth_fields(anoms_resp.get("items") or [])
+        readings = strip_ground_truth_fields(readings_resp.get("items") or [])
+
+        preds_total = int(preds_resp.get("total", len(preds)))
+        anoms_total = int(anoms_resp.get("total", len(anoms)))
+        readings_total = int(readings_resp.get("total", len(readings)))
+        truncation_notes: list[str] = []
+        if preds_total > len(preds):
+            truncation_notes.append(f"predictions ({len(preds)} of {preds_total})")
+        if anoms_total > len(anoms):
+            truncation_notes.append(f"anomalies ({len(anoms)} of {anoms_total})")
+        if readings_total > len(readings):
+            truncation_notes.append(f"readings ({len(readings)} of {readings_total})")
+        if truncation_notes:
+            st.warning(
+                f"History truncated for `{focus_code}`: showing "
+                f"{', '.join(truncation_notes)}. Open Machine Details for fuller history."
+            )
+
+        readings_sub = (
+            f"Showing {len(readings)} of {readings_total} readings"
+            if readings_total > len(readings)
+            else f"Observed reading count: {len(readings)}"
+        )
 
         rul_delta = compute_rul_delta(preds)
         delta_txt = (
@@ -241,7 +267,7 @@ def render() -> None:
                         if focus_state.get("current_cycle") is not None
                         else "—"
                     ),
-                    "subtitle": f"Observed reading count: {len(readings)}",
+                    "subtitle": readings_sub,
                     "accent_color": SEMANTIC["info"],
                     "mono": True,
                 },
@@ -269,13 +295,14 @@ def render() -> None:
             ]
         )
 
+        healthy_min, warning_min, _ = resolve_rul_thresholds(alert_cfg)
         c_a, c_b = st.columns(2)
         with c_a:
             st.plotly_chart(
                 build_rul_history_chart(
                     preds,
-                    healthy_min=float(alert_cfg.get("rul_healthy_min", 50.0)),
-                    warning_min=float(alert_cfg.get("rul_warning_min", 20.0)),
+                    healthy_min=healthy_min,
+                    warning_min=warning_min,
                     title=f"{focus_code} — Predicted RUL (Model Estimate)",
                     theme_mode=theme_mode,
                 ),

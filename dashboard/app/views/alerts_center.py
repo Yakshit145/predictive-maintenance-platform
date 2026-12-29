@@ -32,7 +32,14 @@ from dashboard.app.design_system.components import (
     render_toast,
 )
 from dashboard.app.design_system.tokens import SEMANTIC
-from dashboard.app.formatting import build_machine_code_map, fmt_int, fmt_utc, resolve_machine_code
+from dashboard.app.formatting import (
+    build_machine_code_map,
+    fmt_int,
+    fmt_threshold,
+    fmt_utc,
+    resolve_machine_code,
+    resolve_rul_thresholds,
+)
 
 
 def _severity_color(severity: str) -> str:
@@ -147,11 +154,6 @@ def render() -> None:
         badge_text="Rule-Based Engine",
         badge_color=SEMANTIC["warning"],
     )
-    st.caption(
-        "Anomalies never trigger Critical severity alone; only RUL thresholds ≤ 20 escalate to "
-        "Critical. Existing backend deduplication and cooldown rules remain authoritative."
-    )
-
     try:
         machines = (
             cached_session_fetch("fleet_machines", client.get_machines, ttl_seconds=5.0)
@@ -162,6 +164,21 @@ def render() -> None:
     except ApiClientError as err:
         render_api_error(err, context="loading alerts context")
         return
+
+    healthy_min, warning_min, thresholds_fallback = resolve_rul_thresholds(alert_cfg)
+    h_txt = fmt_threshold(healthy_min)
+    w_txt = fmt_threshold(warning_min)
+
+    st.caption(
+        f"Anomalies never trigger Critical severity alone; only RUL thresholds ≤ {w_txt} "
+        "escalate to Critical. Existing backend deduplication and cooldown rules remain "
+        "authoritative."
+    )
+    if thresholds_fallback:
+        st.caption(
+            f"Note: Backend alert thresholds were missing or invalid. "
+            f"Displaying fallback bounds ({h_txt}/{w_txt} cyc)."
+        )
 
     code_map = build_machine_code_map(machines)
     machine_codes = ["All", *[str(m["machine_code"]) for m in machines]]
@@ -213,6 +230,18 @@ def render() -> None:
     active_alerts = filter_alerts(raw_active, code_map=code_map, search_term=search_text)
 
     # --- Active Alert KPI Strip ---
+    is_active_truncated = active_total > len(raw_active)
+    has_search = bool(search_text and search_text.strip())
+    if is_active_truncated and has_search:
+        active_sub = f"Search match in newest {len(raw_active)} of {fmt_int(active_total)}"
+    elif is_active_truncated:
+        active_sub = f"Capped: {len(raw_active)} of {fmt_int(active_total)} total"
+    elif has_search:
+        active_sub = f"Matched search (of {fmt_int(active_total)} total)"
+    else:
+        active_sub = f"Total active: {fmt_int(active_total)}"
+    window_note = f" (newest {len(raw_active)})" if is_active_truncated else ""
+
     crit_count = sum(1 for a in active_alerts if str(a.get("severity")).lower() == "critical")
     warn_count = sum(1 for a in active_alerts if str(a.get("severity")).lower() == "warning")
     info_count = sum(1 for a in active_alerts if str(a.get("severity")).lower() == "info")
@@ -222,39 +251,40 @@ def render() -> None:
             {
                 "label": "Active Alerts",
                 "value": fmt_int(len(active_alerts)),
-                "subtitle": "Matching current filters",
+                "subtitle": active_sub,
                 "accent_color": SEMANTIC["info"],
             },
             {
                 "label": "Critical",
                 "value": fmt_int(crit_count),
-                "subtitle": "RUL ≤ 20 cycles",
+                "subtitle": f"RUL ≤ {w_txt} cycles{window_note}",
                 "accent_color": SEMANTIC["critical"],
             },
             {
                 "label": "Warning",
                 "value": fmt_int(warn_count),
-                "subtitle": "RUL warning or anomaly",
+                "subtitle": f"RUL warning or anomaly{window_note}",
                 "accent_color": SEMANTIC["warning"],
             },
             {
                 "label": "Info",
                 "value": fmt_int(info_count),
-                "subtitle": "Informational",
+                "subtitle": f"Informational{window_note}",
                 "accent_color": SEMANTIC["info"],
             },
             {
                 "label": "Unacknowledged",
                 "value": fmt_int(unack_count),
-                "subtitle": "Awaiting review",
+                "subtitle": f"Awaiting review{window_note}",
                 "accent_color": SEMANTIC["anomaly"],
             },
         ]
     )
-    if active_total > len(raw_active):
+    if is_active_truncated:
         st.warning(
-            f"Showing the newest {len(raw_active)} of {active_total} active alert(s). "
-            "Narrow filters by machine or severity to inspect older records."
+            f"Showing the newest {len(raw_active)} of {fmt_int(active_total)} active alert(s). "
+            "KPI counts reflect only this capped window — narrow filters by machine or severity "
+            "to inspect older records."
         )
     st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
 
@@ -299,39 +329,71 @@ def render() -> None:
                 )
 
     with tab_history:
-        try:
-            raw_resolved, resolved_total = _fetch_alerts_for("resolved")
-        except ApiClientError as err:
-            render_api_error(err, context="loading resolved alert history")
-            raw_resolved, resolved_total = [], 0
-
-        resolved_alerts = filter_alerts(raw_resolved, code_map=code_map, search_term=search_text)
-        if resolved_total > len(raw_resolved):
-            st.warning(
-                f"Showing the newest {len(raw_resolved)} of {resolved_total} resolved alert(s)."
+        resolved_loaded = bool(st.session_state.get("alerts_resolved_loaded", False))
+        resolved_cache_key = f"alerts_resolved_{sev_filter}_{type_filter}_{ack_param}_{mach_filter}"
+        hc1, hc2 = st.columns([2.2, 1.0])
+        if not resolved_loaded:
+            hc1.caption(
+                "Resolved alert history is loaded on demand to avoid extra backend requests "
+                "while triaging active alerts."
             )
-
-        if not resolved_alerts:
-            render_empty_state("No resolved alerts match the selected filters.")
-        else:
-            render_themed_dataframe(
-                pd.DataFrame(
-                    [
-                        {
-                            "ID": a["id"],
-                            "Machine": resolve_machine_code(a.get("machine_id"), code_map),
-                            "Type": a["alert_type"],
-                            "Severity": str(a["severity"]).upper(),
-                            "Trigger Cycle": a["operating_cycle"],
-                            "Resolved Cycle": a.get("resolved_cycle"),
-                            "Reason": a.get("resolution_reason") or "—",
-                            "Acked": "Yes" if a.get("is_acknowledged") else "No",
-                            "Created (UTC)": fmt_utc(a.get("created_at")),
-                            "Resolved (UTC)": fmt_utc(a.get("resolved_at")),
-                        }
-                        for a in resolved_alerts
-                    ]
-                ),
+            if hc2.button(
+                "Load Resolved History",
+                key="alerts_load_resolved_btn",
                 use_container_width=True,
-                hide_index=True,
+            ):
+                st.session_state["alerts_resolved_loaded"] = True
+                st.rerun()
+        else:
+            hc1.caption("Showing cached resolved history (15s TTL per filter combination).")
+            if hc2.button(
+                "Refresh Resolved History",
+                key="alerts_refresh_resolved_btn",
+                use_container_width=True,
+            ):
+                invalidate_session_cache_keys(resolved_cache_key)
+                st.rerun()
+
+            try:
+                raw_resolved, resolved_total = cached_session_fetch(
+                    resolved_cache_key,
+                    lambda: _fetch_alerts_for("resolved"),
+                    ttl_seconds=15.0,
+                )
+            except ApiClientError as err:
+                render_api_error(err, context="loading resolved alert history")
+                raw_resolved, resolved_total = [], 0
+
+            resolved_alerts = filter_alerts(
+                raw_resolved, code_map=code_map, search_term=search_text
             )
+            if resolved_total > len(raw_resolved):
+                st.warning(
+                    f"Showing the newest {len(raw_resolved)} of {fmt_int(resolved_total)} "
+                    "resolved alert(s)."
+                )
+
+            if not resolved_alerts:
+                render_empty_state("No resolved alerts match the selected filters.")
+            else:
+                render_themed_dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "ID": a["id"],
+                                "Machine": resolve_machine_code(a.get("machine_id"), code_map),
+                                "Type": a["alert_type"],
+                                "Severity": str(a["severity"]).upper(),
+                                "Trigger Cycle": a["operating_cycle"],
+                                "Resolved Cycle": a.get("resolved_cycle"),
+                                "Reason": a.get("resolution_reason") or "—",
+                                "Acked": "Yes" if a.get("is_acknowledged") else "No",
+                                "Created (UTC)": fmt_utc(a.get("created_at")),
+                                "Resolved (UTC)": fmt_utc(a.get("resolved_at")),
+                            }
+                            for a in resolved_alerts
+                        ]
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )

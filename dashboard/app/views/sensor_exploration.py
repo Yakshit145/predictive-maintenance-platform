@@ -94,7 +94,12 @@ def render() -> None:
     )
 
     try:
-        sessions = (client.get_machine_sessions(selected_code)).get("items") or []
+        sessions_resp = cached_session_fetch(
+            f"exp_sessions_{selected_code}",
+            lambda: client.get_machine_sessions(selected_code),
+            ttl_seconds=15.0,
+        )
+        sessions = sessions_resp.get("items") or []
         session_labels = {
             s["id"]: f"Run #{s['run_number']} ({s['status']}, cycle {s['current_cycle']})"
             for s in sessions
@@ -221,6 +226,8 @@ def render() -> None:
     )
     if compare_codes:
         fig = go.Figure()
+        failed_machines: list[tuple[str, ApiClientError]] = []
+        loaded_sessions: list[str] = []
         for mc in compare_codes:
             try:
                 mc_resp = cached_session_fetch(
@@ -228,10 +235,14 @@ def render() -> None:
                     lambda code=mc: client.get_machine_readings(code),
                     ttl_seconds=10.0,
                 )
+                mc_sid = mc_resp.get("session_id")
+                short_sid = str(mc_sid)[:8] if mc_sid else "latest"
+                trace_label = f"{mc} ({short_sid})"
                 mc_readings = sort_by_cycle_ascending(
                     strip_ground_truth_fields(mc_resp.get("items") or [])
                 )
                 if mc_readings:
+                    loaded_sessions.append(f"`{mc}` → `{mc_sid or 'latest'}`")
                     c_raw = [int(r["cycle"]) for r in mc_readings]
                     v_raw = [(r.get("sensors") or {}).get(compare_sensor) for r in mc_readings]
                     xs, ys = insert_gap_nans(c_raw, v_raw)
@@ -241,13 +252,26 @@ def render() -> None:
                             y=ys,
                             mode="lines",
                             connectgaps=False,
-                            name=mc,
+                            name=trace_label,
                             line={"width": 2},
-                            hovertemplate=f"{mc} | Cycle %{{x}}: %{{y:.4f}}<extra></extra>",
+                            hovertemplate=(
+                                f"{trace_label} | Cycle %{{x}}: %{{y:.4f}}<extra></extra>"
+                            ),
                         )
                     )
-            except ApiClientError:
-                continue
+            except ApiClientError as err:
+                if err.status_code == 401:
+                    render_api_error(err, context=f"loading comparison readings for {mc}")
+                    return
+                failed_machines.append((mc, err))
+        if failed_machines:
+            failed_summary = ", ".join(
+                f"`{mc}` ({err.code or f'HTTP {err.status_code}'})" for mc, err in failed_machines
+            )
+            st.warning(
+                f"Failed to load comparison readings for: {failed_summary}. "
+                "Those machine(s) are omitted from the chart rather than silently skipped."
+            )
         if fig.data:
             apply_chart_theme(
                 fig,
@@ -258,16 +282,29 @@ def render() -> None:
                 yaxis_title=f"{compare_sensor} (raw observed value)",
             )
             st.plotly_chart(fig, use_container_width=True)
-        else:
+            if loaded_sessions:
+                st.caption(f"Loaded session IDs: {' · '.join(loaded_sessions)}")
+        elif not failed_machines:
             render_empty_state(
                 f"No observations available yet for {compare_sensor} across selected machine(s)."
+            )
+        else:
+            render_empty_state(
+                "Unable to render cross-machine comparison.",
+                "All selected machine requests failed. Review the warning above and retry.",
             )
 
     left, right = st.columns([1.25, 1])
     with left:
         st.subheader("Sensor Correlations")
         try:
-            corr = client.get_machine_correlations(selected_code, session_id=selected_session_id)
+            corr = cached_session_fetch(
+                f"exp_corr_{selected_code}_{selected_session_id or 'latest'}",
+                lambda: client.get_machine_correlations(
+                    selected_code, session_id=selected_session_id
+                ),
+                ttl_seconds=15.0,
+            )
             st.plotly_chart(
                 build_correlation_heatmap(corr, theme_mode=theme_mode),
                 use_container_width=True,
@@ -286,14 +323,14 @@ def render() -> None:
     with right:
         st.subheader("Anomaly Sensor Deviations")
         try:
-            anoms = strip_ground_truth_fields(
-                (
-                    client.get_machine_anomalies(
-                        selected_code, session_id=selected_session_id, only_flagged=True
-                    )
-                ).get("items")
-                or []
+            anoms_resp = cached_session_fetch(
+                f"exp_anoms_{selected_code}_{selected_session_id or 'latest'}",
+                lambda: client.get_machine_anomalies(
+                    selected_code, session_id=selected_session_id, only_flagged=True
+                ),
+                ttl_seconds=10.0,
             )
+            anoms = strip_ground_truth_fields(anoms_resp.get("items") or [])
         except ApiClientError as err:
             render_api_error(err, context="loading flagged anomalies")
             anoms = []

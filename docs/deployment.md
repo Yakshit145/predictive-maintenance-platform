@@ -131,7 +131,41 @@ docker compose --env-file .env logs -f backend simulator dashboard
 - **Train-Only CV Benchmark API:** `http://127.0.0.1:8000/api/v1/models/benchmarks/rul?subset=FD001`
 - **PostgreSQL:** Internal Docker network `db_net` only (no host port published by default).
 
-### Step 5: Stop or Intentionally Reset
+### Step 5: Enabling Authentication & Initial Admin Bootstrap
+In local `.env` (never committed):
+1. Set `AUTH_ENABLED=true` (`DASHBOARD_AUTH_ENABLED` automatically mirrors it in `compose.yaml`).
+2. Generate `SESSION_SECRET` (`>=32` chars) and a matching `SIM_API_KEY` + SHA-256 `SIMULATOR_API_KEY_HASH` (commands in [docs/authentication.md](authentication.md)).
+3. Recreate only application services: `docker compose --env-file .env up -d --build backend simulator dashboard`.
+4. Bootstrap the first Admin account safely inside the backend container (supplying credentials via interactive/env injection — never hardcode or commit passwords):
+   ```powershell
+   docker compose --env-file .env exec backend python -m backend.app.cli.create_admin
+   ```
+   Once signed in, administrators can manage user accounts, roles, and redacted audit logs inside **Administration** (Phase E8.3).
+
+### Step 6: Health Checks (Including Simulator Heartbeat)
+- **`postgres`:** `pg_isready -U $POSTGRES_USER -d $POSTGRES_DB`
+- **`backend`:** `GET http://127.0.0.1:8000/api/v1/health/ready` (`200` when DB + both frozen models are ready; `503` otherwise)
+- **`dashboard`:** `GET http://127.0.0.1:8501/_stcore/health` (`200 ok`)
+- **`simulator`:** Checks `/tmp/simulator.heartbeat` (`SIM_HEARTBEAT_PATH`) is updated within the last `30s` after each successful poll (`interval: 15s`, `retries: 3`).
+
+### Step 7: Safe PostgreSQL Backup & Restore (`pg_dump` / `pg_restore`)
+Always back up the database **before** risky upgrades or migrations. Avoid executing destructive restores against live data.
+
+```powershell
+# Create a compressed custom-format backup (host-side file, never commit backups!)
+docker exec pdm-platform-postgres-1 pg_dump -U pdm_user -d pdm_db -Fc -f /tmp/pdm_backup.dump
+docker cp pdm-platform-postgres-1:/tmp/pdm_backup.dump .\pdm_backup.dump
+docker exec pdm-platform-postgres-1 rm /tmp/pdm_backup.dump
+
+# Restore into a SEPARATE verification/recovery database (safe, non-destructive)
+docker exec pdm-platform-postgres-1 createdb -U pdm_user pdm_restore_test
+docker cp .\pdm_backup.dump pdm-platform-postgres-1:/tmp/pdm_backup.dump
+docker exec pdm-platform-postgres-1 pg_restore -U pdm_user -d pdm_restore_test --no-owner --exit-on-error /tmp/pdm_backup.dump
+docker exec pdm-platform-postgres-1 rm /tmp/pdm_backup.dump
+```
+*(Delete local `.dump` files securely after verification or move them to encrypted off-host storage; never commit `.dump` files to Git.)*
+
+### Step 8: Stop or Intentionally Reset
 ```powershell
 # Stop containers while PRESERVING PostgreSQL data (pgdata volume)
 docker compose --env-file .env down
@@ -191,5 +225,10 @@ flowchart LR
 
 ---
 
-## 6. Cloud Deployment Note (Deferred to Phase 8)
-All four main services are free-tier-aware in architecture, though running all five containers on a single small free-tier instance is generally **not** feasible due to memory/background-worker constraints. A split free-tier topology (managed PostgreSQL + FastAPI container + Streamlit host + local/on-demand simulator) and cloud delivery of gitignored artifacts will be evaluated in Phase 8 after verifying current provider terms.
+## 6. Production Reverse-Proxy, HTTPS & Deployment Checklist (Not Yet Deployed)
+No live public production deployment has been performed yet. Before exposing this platform publicly:
+1. Terminate **HTTPS/TLS** behind a reverse proxy (e.g., Caddy or Nginx) routing `/` to Streamlit (with WebSocket upgrade support) and `/api/` to FastAPI on the **same origin** (required for `SESSION_COOKIE_SECURE=true`, cookie CSRF hygiene, and seamless Google OAuth callbacks).
+2. Set `APP_ENV=production`, `AUTH_ENABLED=true`, strong `POSTGRES_PASSWORD`, `SESSION_SECRET` (`>=32` chars), `SIMULATOR_API_KEY_HASH`, `EXPECTED_RUL_MANIFEST_SHA256`, `EXPECTED_ANOMALY_MANIFEST_SHA256`, `DASHBOARD_ORIGINS`, and `EXPOSE_HEALTH_DETAILS=false`.
+3. Replace single-worker in-memory rate limiters and assistant conversation storage with Redis or PostgreSQL backing before running multiple backend workers/replicas.
+4. Configure automated off-host `pg_dump` backups, log rotation/monitoring, and an email verification provider (currently unconfigured).
+5. On a split free-tier topology, consider managed PostgreSQL + FastAPI container + Streamlit host + local/on-demand simulator (running all five containers on one small free-tier instance is generally not feasible due to memory/background-worker constraints).

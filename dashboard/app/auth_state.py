@@ -151,3 +151,30 @@ def handle_protected_api_error(client: DashboardApiClient, err: ApiClientError) 
         clear_authenticated_session(client, notice=msg)
         return True
     return False
+
+
+def enforce_standalone_page_auth(client: DashboardApiClient) -> bool:
+    """Shared auth gate for legacy standalone dashboard/app/pages/*.py wrappers.
+
+    Preserves backward-compatible page entrypoints while preventing bypass of Home.py's
+    authentication screen when DASHBOARD_AUTH_ENABLED=true.
+    """
+    from dashboard.app.config import get_dashboard_settings
+    from dashboard.app.views.auth_page import render_auth_screen
+
+    if not get_dashboard_settings().dashboard_auth_enabled:
+        return True
+    if st.session_state.get("_shell_active"):
+        return True
+    sync_client_auth_token(client)
+    if is_authenticated():
+        try:
+            session_ok = validate_active_session(client)
+        except ApiClientError as err:
+            render_auth_screen(client)
+            st.error(f"Could not verify session with FastAPI ({err.code}): {err.message}")
+            return False
+        if session_ok:
+            return True
+    render_auth_screen(client)
+    return False

@@ -10,6 +10,9 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parents[3])
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
+from dashboard.app.auth_state import enforce_standalone_page_auth
+from dashboard.app.components.styles import get_api_client
 from dashboard.app.views import model_analytics
 
-model_analytics.render()
+if enforce_standalone_page_auth(get_api_client()):
+    model_analytics.render()

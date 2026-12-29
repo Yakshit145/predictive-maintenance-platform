@@ -13,7 +13,11 @@ from dashboard.app.design_system.charts import apply_chart_theme
 from dashboard.app.design_system.tokens import SEMANTIC, get_theme_tokens
 from dashboard.app.formatting import (
     ANOMALY_COLOR,
+    DEFAULT_RUL_HEALTHY_MIN,
+    DEFAULT_RUL_WARNING_MIN,
     HEALTH_COLORS,
+    fmt_threshold,
+    resolve_rul_thresholds,
     sort_by_cycle_ascending,
     strip_ground_truth_fields,
 )
@@ -64,16 +68,24 @@ def build_health_distribution_donut(
     if total == 0:
         return _empty_figure("Fleet Health Distribution", theme_mode=theme_mode)
 
+    slice_text = [
+        f"{v}<br>{(v / total) * 100:.0f}%"
+        if (v > 0 and v < total and (v / total) * 100.0 >= 8.0)
+        else ""
+        for v in values
+    ]
     fig = go.Figure(
         data=[
             go.Pie(
                 labels=labels,
                 values=values,
+                sort=False,
                 hole=0.62,
                 marker={"colors": colors, "line": {"color": tokens.panel, "width": 2}},
-                text=[f"{v}<br>{(v / total) * 100:.0f}%" if v > 0 else "" for v in values],
+                text=slice_text,
                 textinfo="text",
                 textposition="inside",
+                textfont={"color": tokens.badge_text, "size": 11},
                 insidetextorientation="horizontal",
                 hovertemplate="%{label}: %{value} machines (%{percent})<extra></extra>",
             )
@@ -127,7 +139,9 @@ def build_fleet_rul_bar(
                 y=[r["machine_code"] for r in rows],
                 x=[r["rul"] for r in rows],
                 orientation="h",
-                marker={"color": [HEALTH_COLORS.get(r["health_status"], "#64748B") for r in rows]},
+                marker={
+                    "color": [HEALTH_COLORS.get(r["health_status"], SEMANTIC["idle"]) for r in rows]
+                },
                 hovertemplate="%{y}: %{x:.1f} cycles<extra></extra>",
             )
         ]
@@ -144,10 +158,19 @@ def build_fleet_rul_bar(
 
 
 def build_rul_distribution_histogram(
-    machines: list[dict[str, Any]], *, theme_mode: str | None = None
+    machines: list[dict[str, Any]],
+    *,
+    healthy_min: float = DEFAULT_RUL_HEALTHY_MIN,
+    warning_min: float = DEFAULT_RUL_WARNING_MIN,
+    theme_mode: str | None = None,
 ) -> go.Figure:
     """Distribution histogram of live predicted RUL across observed machines."""
     tokens = get_theme_tokens(theme_mode)
+    h_min, w_min, _ = resolve_rul_thresholds(
+        {"rul_healthy_min": healthy_min, "rul_warning_min": warning_min}
+    )
+    h_txt = fmt_threshold(h_min)
+    w_txt = fmt_threshold(w_min)
     ruls = [
         float((m.get("latest_state") or {})["latest_predicted_rul"])
         for m in machines
@@ -171,18 +194,18 @@ def build_rul_distribution_histogram(
         ]
     )
     fig.add_vline(
-        x=50,
+        x=h_min,
         line_dash="dash",
         line_color=SEMANTIC["warning"],
-        annotation_text="Warning (50)",
+        annotation_text=f"Warning ({h_txt})",
         annotation_position="top right",
         annotation_font={"color": SEMANTIC["warning"], "size": 10},
     )
     fig.add_vline(
-        x=20,
+        x=w_min,
         line_dash="dash",
         line_color=SEMANTIC["critical"],
-        annotation_text="Critical (20)",
+        annotation_text=f"Critical ({w_txt})",
         annotation_position="top left",
         annotation_font={"color": SEMANTIC["critical"], "size": 10},
     )
@@ -200,12 +223,15 @@ def build_rul_distribution_histogram(
 def build_rul_history_chart(
     predictions: list[dict[str, Any]],
     *,
-    healthy_min: float = 50.0,
-    warning_min: float = 20.0,
+    healthy_min: float = DEFAULT_RUL_HEALTHY_MIN,
+    warning_min: float = DEFAULT_RUL_WARNING_MIN,
     title: str = "Predicted RUL Over Operating Cycles (Live Estimate)",
     theme_mode: str | None = None,
 ) -> go.Figure:
     tokens = get_theme_tokens(theme_mode)
+    h_min, w_min, _ = resolve_rul_thresholds(
+        {"rul_healthy_min": healthy_min, "rul_warning_min": warning_min}
+    )
     safe = sort_by_cycle_ascending(strip_ground_truth_fields(predictions))
     if not safe:
         return _empty_figure(
@@ -229,16 +255,16 @@ def build_rul_history_chart(
         )
     )
     fig.add_hline(
-        y=healthy_min,
+        y=h_min,
         line_dash="dash",
         line_color=HEALTH_COLORS["warning"],
-        annotation_text=f"Warning ({healthy_min:.0f})",
+        annotation_text=f"Warning ({fmt_threshold(h_min)})",
     )
     fig.add_hline(
-        y=warning_min,
+        y=w_min,
         line_dash="dash",
         line_color=HEALTH_COLORS["critical"],
-        annotation_text=f"Critical ({warning_min:.0f})",
+        annotation_text=f"Critical ({fmt_threshold(w_min)})",
     )
     apply_chart_theme(
         fig,
@@ -263,6 +289,7 @@ def build_anomaly_score_chart(
             title, "No anomaly detections recorded for this session yet.", theme_mode=theme_mode
         )
 
+    tokens = get_theme_tokens(theme_mode)
     cycles_raw = [int(a["cycle"]) for a in safe]
     scores_raw = [float(a["anomaly_score"]) for a in safe]
     cycles, scores = insert_gap_nans(cycles_raw, scores_raw)
@@ -278,7 +305,7 @@ def build_anomaly_score_chart(
             mode="lines",
             connectgaps=False,
             name="Anomaly Score (Model Estimate)",
-            line={"color": "#14B8A6", "width": 2.0},
+            line={"color": tokens.accent, "width": 2.0},
             hovertemplate="Cycle %{x}<br>Score: %{y:.4f}<extra></extra>",
         )
     )
@@ -418,13 +445,13 @@ def build_faceted_sensor_chart(
     rows = math.ceil(n_sensors / cols)
     palette = [
         tokens.accent,
-        "#14B8A6",
+        SEMANTIC["healthy"],
         SEMANTIC["warning"],
         SEMANTIC["anomaly"],
-        SEMANTIC["healthy"],
         SEMANTIC["critical"],
-        "#0EA5E9",
-        "#F43F5E",
+        SEMANTIC["info"],
+        tokens.accent_hover,
+        SEMANTIC["idle"],
     ]
     fig = make_subplots(
         rows=rows,
@@ -623,13 +650,14 @@ def build_offline_residual_chart(
         return _empty_figure(
             f"Offline Residual Distribution — {label}", theme_mode=theme_mode, height=380
         )
+    tokens = get_theme_tokens(theme_mode)
     residuals = [float(i["residual"]) for i in items]
     fig = go.Figure(
         data=[
             go.Histogram(
                 x=residuals,
                 nbinsx=25,
-                marker={"color": "#14B8A6"},
+                marker={"color": tokens.accent},
                 hovertemplate="Residual: %{x:.1f}<br>Count: %{y}<extra></extra>",
             )
         ]
@@ -670,11 +698,11 @@ def build_rul_cv_benchmark_chart(
     colors = []
     for c in candidates:
         if c.get("is_selected"):
-            colors.append("#16a34a")
+            colors.append(SEMANTIC["healthy"])
         elif c.get("target_strategy") == "capped_125":
             colors.append(tokens.accent)
         else:
-            colors.append("#64748B")
+            colors.append(SEMANTIC["idle"])
 
     hover_texts = [
         (

@@ -441,13 +441,15 @@ def build_theme_css(tokens: ThemeTokens) -> str:
         text-transform: uppercase;
         color: {tokens.muted};
         margin-bottom: 0.35rem;
+        overflow-wrap: break-word;
     }}
     .pdm-kpi-value {{
-        font-size: 1.55rem;
+        font-size: clamp(1.18rem, 1.55vw, 1.55rem);
         font-weight: 700;
         color: {tokens.text};
         font-variant-numeric: tabular-nums;
         line-height: 1.15;
+        white-space: nowrap;
     }}
     .pdm-kpi-sub {{
         font-size: 0.78rem;

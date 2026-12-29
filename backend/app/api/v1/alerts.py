@@ -10,12 +10,13 @@ from sqlalchemy.orm import Session
 
 from backend.app.api.deps import (
     get_client_ip,
+    get_runtime_settings,
     get_user_agent,
     require_admin_access,
     require_user_access,
 )
 from backend.app.api.v1.mappers import to_alert_dto
-from backend.app.core.config import Settings, get_settings
+from backend.app.core.config import Settings
 from backend.app.core.errors import NotFoundError
 from backend.app.db.models import Alert, User
 from backend.app.db.session import get_db
@@ -32,7 +33,9 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 
 
 @router.get("/config", dependencies=[Depends(require_user_access)])
-def get_alerts_config(settings: Settings = Depends(get_settings)) -> dict[str, Any]:  # noqa: B008
+def get_alerts_config(
+    settings: Settings = Depends(get_runtime_settings),  # noqa: B008
+) -> dict[str, Any]:
     return {
         **settings.alert_config_snapshot,
         "disclaimer": (

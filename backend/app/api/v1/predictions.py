@@ -7,9 +7,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from backend.app.api.deps import require_user_access
+from backend.app.api.deps import get_runtime_settings, require_user_access
 from backend.app.api.v1.mappers import to_alert_dto, to_anomaly_dto, to_prediction_dto
-from backend.app.core.config import Settings, get_settings
+from backend.app.core.config import Settings
 from backend.app.db.session import get_db
 from backend.app.schemas import ManualPredictRequest, WhatIfPredictRequest
 from backend.app.services.ingestion_service import (
@@ -49,7 +49,7 @@ def post_manual_predict(
     request: Request,
     payload: ManualPredictRequest | None = None,
     db: Session = Depends(get_db),  # noqa: B008
-    settings: Settings = Depends(get_settings),  # noqa: B008
+    settings: Settings = Depends(get_runtime_settings),  # noqa: B008
 ) -> dict[str, Any]:
     req = payload or ManualPredictRequest()
     manager: ModelManager = request.app.state.model_manager
@@ -81,7 +81,7 @@ def post_what_if_predict(
     payload: WhatIfPredictRequest,
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-    settings: Settings = Depends(get_settings),  # noqa: B008
+    settings: Settings = Depends(get_runtime_settings),  # noqa: B008
 ) -> dict[str, Any]:
     manager: ModelManager = request.app.state.model_manager
     outcome = run_what_if_prediction(

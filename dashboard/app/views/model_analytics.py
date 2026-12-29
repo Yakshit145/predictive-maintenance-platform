@@ -91,11 +91,10 @@ def render() -> None:
         render_empty_state("No model versions are registered in the backend.")
         return
 
-    # --- Active Model Summary KPI Cards ---
+    # --- Active Model Summary KPI Cards (full-width rows prevent mid-desktop wrapping) ---
     rul_active = active_resp.get("rul_model") or {}
     anom_active = active_resp.get("anomaly_model") or {}
-    c1, c2 = st.columns(2)
-    with c1, st.container(border=True):
+    with st.container(border=True):
         st.markdown(f"#### Active RUL Model: `{rul_active.get('version', '—')}`")
         fc = rul_active.get("feature_config") or {}
         st.caption(
@@ -130,7 +129,7 @@ def render() -> None:
                     },
                 ]
             )
-    with c2, st.container(border=True):
+    with st.container(border=True):
         st.markdown(f"#### Active Anomaly Model: `{anom_active.get('version', '—')}`")
         afc = anom_active.get("feature_config") or {}
         st.caption(

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
 from dashboard.app.design_system.tokens import SEMANTIC
+
+DEFAULT_RUL_HEALTHY_MIN = 50.0
+DEFAULT_RUL_WARNING_MIN = 20.0
 
 HEALTH_LABELS: dict[str, str] = {
     "idle_no_data": "Idle / No Data",
@@ -41,6 +46,35 @@ def fmt_int(value: int | None) -> str:
     if value is None:
         return "—"
     return f"{int(value):,}"
+
+
+def fmt_threshold(value: float | int) -> str:
+    """Format an RUL threshold concisely (e.g. 50.0 -> '50', 45.5 -> '45.5')."""
+    num = float(value)
+    if num.is_integer():
+        return f"{int(num)}"
+    return f"{num:g}"
+
+
+def _parse_finite_float(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        num = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def resolve_rul_thresholds(alert_cfg: Mapping[str, Any] | None) -> tuple[float, float, bool]:
+    """Return (healthy_min, warning_min, used_fallback) safely from backend alert config."""
+    if not isinstance(alert_cfg, Mapping):
+        return DEFAULT_RUL_HEALTHY_MIN, DEFAULT_RUL_WARNING_MIN, True
+    h_min = _parse_finite_float(alert_cfg.get("rul_healthy_min"))
+    w_min = _parse_finite_float(alert_cfg.get("rul_warning_min"))
+    if h_min is None or w_min is None or w_min < 0.0 or w_min >= h_min:
+        return DEFAULT_RUL_HEALTHY_MIN, DEFAULT_RUL_WARNING_MIN, True
+    return h_min, w_min, False
 
 
 def fmt_utc(raw: str | datetime | None) -> str:

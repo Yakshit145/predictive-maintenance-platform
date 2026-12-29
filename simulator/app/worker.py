@@ -182,6 +182,7 @@ class SimulatorWorker:
 
         self._poll_failures = 0
         self.stats.polls_ok += 1
+        self._write_heartbeat()
         self.reconcile_snapshots(snapshots, now=self._clock())
         self._next_poll_at = self._clock() + self._settings.sim_poll_interval_s
         return True
@@ -364,6 +365,22 @@ class SimulatorWorker:
                 task.add_done_callback(self._in_flight_tasks.discard)
                 spawned.append(task)
         return spawned
+
+    def _write_heartbeat(self) -> None:
+        heartbeat_path = self._settings.sim_heartbeat_path
+        if heartbeat_path is None:
+            return
+        try:
+            heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = heartbeat_path.with_suffix(f"{heartbeat_path.suffix}.tmp")
+            tmp_path.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+            tmp_path.replace(heartbeat_path)
+        except OSError as exc:
+            logger.warning(
+                "Failed to write simulator heartbeat file: %s",
+                exc,
+                extra={"event": "heartbeat_write_failed"},
+            )
 
     def _compute_sleep_timeout(self, now: float) -> float:
         deadlines = [self._next_poll_at]

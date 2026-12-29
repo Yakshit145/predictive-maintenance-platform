@@ -47,6 +47,7 @@ from dashboard.app.formatting import (
     fmt_number,
     fmt_utc,
     format_health_label,
+    resolve_rul_thresholds,
     strip_ground_truth_fields,
 )
 
@@ -309,7 +310,7 @@ def render() -> None:
             "Health & Anomaly Diagnostics",
             f"History ({len(predictions)} pred · {len(machine_alerts)} alert · "
             f"{len(readings)} obs)",
-            "Manual Re-run & What-If Lab",
+            "Manual & What-If",
         ]
     )
 
@@ -325,13 +326,14 @@ def render() -> None:
                 "Charts leave gaps uninterpolated."
             )
 
+        healthy_min, warning_min, _ = resolve_rul_thresholds(alert_cfg)
         ch1, ch2 = st.columns(2)
         with ch1:
             st.plotly_chart(
                 build_rul_history_chart(
                     predictions,
-                    healthy_min=float(alert_cfg.get("rul_healthy_min", 50.0)),
-                    warning_min=float(alert_cfg.get("rul_warning_min", 20.0)),
+                    healthy_min=healthy_min,
+                    warning_min=warning_min,
                     title="Predicted RUL (Model Estimate Over Cycles)",
                     theme_mode=theme_mode,
                 ),

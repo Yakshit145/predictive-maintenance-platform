@@ -25,8 +25,8 @@ Industrial equipment degrades gradually over operating cycles. Reactive maintena
 - **Unsupervised Anomaly Detection (`anom-FD001-v1`):** Separate `IsolationForest` detector returning `-decision_function` scores (higher = more anomalous) and top-k univariate z-score sensor deviations (not SHAP).
 - **Health Classification & Maintenance Alerts:** Configurable heuristic RUL bands (`>50` Healthy, `20 < RUL <= 50` Warning, `<=20` Critical), 2 consecutive anomalous auto-ingest cycles required before raising anomaly alerts, anomaly-only alerts **never** Critical, deduplication, acknowledgement, manual resolution, and `session_reset` transitions.
 - **Fleet Monitoring & Sensor Exploration:** Interactive triage, filtering, sorting, self-history comparison, gap-aware sensor charts (no misleading interpolation across missing cycles), and correlation views.
-- **Live Virtual Sensor Simulator:** Separate async `httpx` worker replaying `test_FD001_validated.csv` strictly over REST using `X-Simulator-API-Key`, with pause/resume/speed/reset controls, duplicate-cycle reconciliation, restart recovery, and graceful `SIGTERM` drain.
-- **Authentication, RBAC & Administration:** Argon2id password hashing, opaque 256-bit server-side sessions (SHA-256 hashes in PostgreSQL), `user`/`admin` RBAC, optional Google OAuth 2.0/OIDC (S256 PKCE), cookie Origin/Referer CSRF enforcement, and secret-redacted audit logs.
+- **Live Virtual Sensor Simulator:** Separate async `httpx` worker replaying `test_FD001_validated.csv` strictly over REST using `X-Simulator-API-Key`, with pause/resume/speed/reset controls, duplicate-cycle reconciliation, restart recovery, atomic heartbeat healthcheck (`SIM_HEARTBEAT_PATH`), and graceful `SIGTERM` drain.
+- **Authentication, RBAC & Administration Control Center:** Argon2id password hashing, opaque 256-bit server-side sessions (SHA-256 hashes in PostgreSQL), `user`/`admin` RBAC, optional Google OAuth 2.0/OIDC (S256 PKCE), cookie Origin/Referer CSRF enforcement, shared auth guard on legacy standalone page wrappers, full **User Management & Audit Log Viewer** UI, and secret-redacted audit logs.
 - **AI Maintenance Assistant (Read-Only):** 9 explicitly allowlisted read-only backend tools, deterministic orchestration, backend-owned evidence IDs (`E1`..`E6`), fail-closed citation validation, per-user conversation isolation, concurrency & reset-race guards (`409 conversation_busy` / `conversation_conflict`), and honest provider-disabled behavior.
 
 ---
@@ -63,7 +63,7 @@ The dashboard uses grouped `st.navigation()` with **Dark Industrial** (default) 
 | **OPERATIONS** | **Simulation Control** | `admin` only | Start, pause, resume, speed control, and confirmed session reset |
 | **INTELLIGENCE** | **Model Analytics** | `user`, `admin` | Frozen model metadata, 16-candidate train-only CV benchmark, isolated offline evals |
 | **INTELLIGENCE** | **AI Maintenance Assistant** | `user`, `admin` *(read-only)* | Grounded Q&A over backend evidence, machine/session scoping, reset confirmation |
-| **ADMIN** | **Administration** *(additional admin page)* | `admin` only | Reserved entry point / placeholder (backend `/api/v1/admin/*` APIs are active) |
+| **ADMIN** | **Administration** *(additional admin page)* | `admin` only | User Management (activate/deactivate, role updates, last-admin protection) & on-demand Audit Log Viewer (filters, UTC date range, pagination, redacted metadata) |
 
 ---
 
@@ -81,7 +81,7 @@ The dashboard uses grouped `st.navigation()` with **Dark Industrial** (default) 
 | :---: |
 | ![AI Assistant Light](docs/screenshots/ai_assistant_light.png) |
 
-*\*`fleet_overview_light.png` was captured during Phase E4 verification (prior to adding `AI Maintenance Assistant` under `INTELLIGENCE`). All screenshots are genuine captures from the local Dockerized application using disposable example accounts.*
+*\*`fleet_overview_light.png` was captured during Phase E4 verification (prior to adding `AI Maintenance Assistant` under `INTELLIGENCE`). All screenshots are genuine captures from the local Dockerized application using disposable example accounts. Updated live authenticated captures for post-E8.1/E8.3 views (including the full Administration Control Center) have not yet been recorded in the automated browser pane because it requires interactive sign-in.*
 
 ---
 
@@ -248,10 +248,11 @@ $env:POSTGRES_TEST_URL = "postgresql+psycopg://<user>:<password>@127.0.0.1:5432/
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-**Latest local Phase E6 PostgreSQL-backed test results** *(local machine verification — GitHub Actions CI has **not** yet executed on GitHub because no commits have been pushed to `main`)*:
-- **Pytest (PostgreSQL 16):** `201 passed, 0 failed, 0 skipped` (`1` non-blocking `StarletteDeprecationWarning` from `fastapi/testclient.py:1`).
-- **Ruff lint & format:** `All checks passed!`, `157 files already formatted`.
-- **Docker Compose validation:** `COMPOSE_CONFIG_OK`.
+**Latest local Phase E8.4 PostgreSQL-backed test results** *(local machine verification — E8.1–E8.4 changes are local and uncommitted; remote GitHub Actions CI run status at `4123d35` was not queryable locally because `gh` CLI is not installed)*:
+- **Pytest (PostgreSQL 16):** `225 passed, 0 failed, 0 skipped` (`1` non-blocking `StarletteDeprecationWarning` from `fastapi/testclient.py:1`).
+- **Ruff lint & format:** `All checks passed!`, `160 files already formatted`.
+- **Docker Compose validation:** `exit 0`.
+- **Model artifact SHA-256 checksums:** All `5` files across `rul-FD001-v1` and `anom-FD001-v1` verified.
 
 ---
 
@@ -267,12 +268,15 @@ $env:POSTGRES_TEST_URL = "postgresql+psycopg://<user>:<password>@127.0.0.1:5432/
 
 ## Known Limitations & Future Improvements
 
-- **Not yet ready for public production deployment:** Intended for local portfolio demonstration today; public hosting requires TLS/reverse-proxy termination, managed PostgreSQL backups, monitoring, and multi-worker infrastructure.
-- **No live LLM key verified:** The AI Assistant defaults to disabled and has only been exercised against mocked providers.
-- **Single-worker in-memory stores:** Conversation history and sliding-window rate limiters live in process memory and clear on restart (scaling to multiple workers requires Redis or PostgreSQL backing).
-- **Semantic entailment not checked:** Citation validation verifies backend evidence ID membership, not semantic entailment of prose against numbers.
+- **No live public production deployment:** Intended for local portfolio demonstration today. Production deployment requires a reverse proxy with **HTTPS/TLS termination** (`SESSION_COOKIE_SECURE=true`, same-origin `/api` routing), managed PostgreSQL backups, monitoring, and explicit manifest SHA-256 pins.
+- **AI Maintenance Assistant disabled by default:** External LLM provider integration has **not** been verified with a live paid API key; the assistant stays disabled unless configured with backend-only `ASSISTANT_API_*` credentials.
+- **Google OAuth end-to-end flow unverified:** Backend PKCE/OIDC support and unit tests are implemented, but live Google OAuth sign-in has **not** been executed end-to-end (requires real OAuth credentials and a same-origin HTTPS proxy).
+- **Browser reload clears Streamlit session:** By design, bearer session tokens live strictly in per-tab server-side `st.session_state` (never in URLs, cookies, or `localStorage`), so reloading the browser redirects to Sign In.
+- **Single-worker in-memory stores:** Conversation history and sliding-window rate limiters live in process memory, clear on restart, and are **not** distributed across multiple workers or replicas (requires Redis or PostgreSQL backing for horizontal scaling).
+- **No email verification provider:** Self-registered accounts remain `email_verified = false`; password-reset email flows are not configured.
+- **Semantic entailment not checked:** Assistant citation validation checks backend evidence ID membership, not semantic entailment of prose against underlying numbers.
+- **Existing deprecation warning:** Pytest emits 1 non-blocking `StarletteDeprecationWarning` (`httpx` / `starlette.testclient`).
 - **Subset scope:** Validated for NASA C-MAPSS `FD001` only (`FD002`–`FD004` are future extensions).
-- **Admin UI placeholder:** The `Administration` page is currently a placeholder; backend `/api/v1/admin/*` endpoints are implemented and tested.
 - **Backend image size:** `pdm-backend:7b` is `1.94 GB` on disk due to NVIDIA CUDA wheels pulled by Linux `xgboost`.
 
 ---

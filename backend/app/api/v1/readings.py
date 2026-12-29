@@ -7,9 +7,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.orm import Session
 
-from backend.app.api.deps import require_simulator_access
+from backend.app.api.deps import get_runtime_settings, require_simulator_access
 from backend.app.api.v1.mappers import to_alert_dto, to_anomaly_dto, to_prediction_dto
-from backend.app.core.config import Settings, get_settings
+from backend.app.core.config import Settings
 from backend.app.db.session import get_db
 from backend.app.schemas import SensorReadingIngestRequest
 from backend.app.services.ingestion_service import ingest_sensor_reading
@@ -23,7 +23,7 @@ def post_sensor_reading(
     payload: SensorReadingIngestRequest,
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-    settings: Settings = Depends(get_settings),  # noqa: B008
+    settings: Settings = Depends(get_runtime_settings),  # noqa: B008
 ) -> dict[str, Any]:
     manager: ModelManager = request.app.state.model_manager
     outcome = ingest_sensor_reading(

@@ -259,6 +259,7 @@ services:
       SIM_SHUTDOWN_GRACE_S: "${SIM_SHUTDOWN_GRACE_S:-10.0}"
       SIM_LOG_LEVEL: "${SIM_LOG_LEVEL:-INFO}"
       SIM_API_KEY: "${SIM_API_KEY:-}"
+      SIM_HEARTBEAT_PATH: "/tmp/simulator.heartbeat"
     volumes:
       # Strictly sensor CSV only — NEVER mount RUL_FD001.txt or offline evaluation labels.
       - type: bind
@@ -275,6 +276,18 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import pathlib, sys, time; p = pathlib.Path('/tmp/simulator.heartbeat'); sys.exit(0 if p.is_file() and (time.time() - p.stat().st_mtime) <= 30 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     logging: *default-logging
 
   dashboard:
