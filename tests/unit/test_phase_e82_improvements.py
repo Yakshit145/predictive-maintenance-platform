@@ -311,6 +311,7 @@ def test_standalone_legacy_pages_enforce_auth_gate(
     from dashboard.app.config import get_dashboard_settings
 
     monkeypatch.setenv("DASHBOARD_AUTH_ENABLED", "true")
+    monkeypatch.setenv("DASHBOARD_PUBLIC_DEMO_MODE", "false")
     get_dashboard_settings.cache_clear()
     try:
         client = _make_client()
