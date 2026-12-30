@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     backend_port: int = 8000
     dashboard_origins: str = "http://localhost:8501"
     allowed_hosts: str = "*"
+    render_external_hostname: str | None = None
     enable_api_docs: bool | None = None
     trusted_proxy_cidrs: str = ""
     security_headers_enabled: bool = True
@@ -211,6 +212,7 @@ class Settings(BaseSettings):
         "assistant_model",
         "gemini_api_key",
         "gemini_model",
+        "render_external_hostname",
         mode="before",
     )
     @classmethod
@@ -257,6 +259,18 @@ class Settings(BaseSettings):
     def _resolve_relative_path(cls, value: str | Path) -> Path:
         path = Path(value)
         return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
+    @field_validator("render_external_hostname", mode="after")
+    @classmethod
+    def _validate_render_hostname(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if any(ch in cleaned for ch in ("*", "/", ":", " ")):
+            raise ValueError(
+                "RENDER_EXTERNAL_HOSTNAME must be a single exact hostname without scheme or port."
+            )
+        return cleaned
 
     @field_validator("trusted_proxy_cidrs", mode="before")
     @classmethod
@@ -386,7 +400,12 @@ class Settings(BaseSettings):
 
     @property
     def allowed_hosts_list(self) -> list[str]:
-        return [host.strip() for host in self.allowed_hosts.split(",") if host.strip()]
+        hosts = [host.strip() for host in self.allowed_hosts.split(",") if host.strip()]
+        if self.render_external_hostname and "*" not in hosts:
+            render_host = self.render_external_hostname.lower()
+            if render_host not in {h.lower() for h in hosts}:
+                hosts.append(render_host)
+        return hosts
 
     @property
     def effective_enable_api_docs(self) -> bool:

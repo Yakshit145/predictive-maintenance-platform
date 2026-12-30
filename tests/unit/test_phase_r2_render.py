@@ -13,9 +13,13 @@ from unittest.mock import patch
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from backend.app.cli import fetch_artifacts
 from backend.app.core import security
+from backend.app.core.config import Settings
+from backend.app.main import create_app
 from dashboard.app import config as dash_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -230,3 +234,61 @@ def test_dashboard_settings_reads_streamlit_secrets_without_overriding_env(
         assert cfg.dashboard_auth_enabled is True
     finally:
         dash_config.get_dashboard_settings.cache_clear()
+
+
+def test_trusted_hosts_accepts_exact_render_hostname_and_rejects_unrelated() -> None:
+    cfg = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url="postgresql+psycopg://pdm_user:SuperStrongPass99!@db:5432/pdm",
+        auth_enabled=True,
+        session_secret="s" * 40,
+        expected_rul_manifest_sha256="1" * 64,
+        expected_anomaly_manifest_sha256="2" * 64,
+        simulator_api_key_hash="3" * 64,
+        load_models_on_startup=False,
+        allowed_hosts="pdm-backend.onrender.com,127.0.0.1,localhost",
+        render_external_hostname="pdm-backend-abc1.onrender.com",
+    )
+    assert "pdm-backend-abc1.onrender.com" in cfg.allowed_hosts_list
+    assert "*" not in cfg.allowed_hosts_list
+
+    app = create_app(settings=cfg, init_db=False)
+    with TestClient(app) as client:
+        # Render's assigned hostname succeeds on liveness check.
+        ok_render = client.get(
+            "/api/v1/health/live",
+            headers={"Host": "pdm-backend-abc1.onrender.com"},
+        )
+        assert ok_render.status_code == 200
+        assert ok_render.json() == {"status": "ok"}
+
+        # Explicitly configured host still succeeds.
+        ok_local = client.get("/api/v1/health/live", headers={"Host": "127.0.0.1"})
+        assert ok_local.status_code == 200
+
+        # Unrelated hostname is strictly rejected by TrustedHostMiddleware.
+        bad_host = client.get(
+            "/api/v1/health/live",
+            headers={"Host": "evil.attacker.example"},
+        )
+        assert bad_host.status_code == 400
+
+        # Auth guard remains enforced even on valid Render hostname.
+        unauth = client.get(
+            "/api/v1/machines",
+            headers={"Host": "pdm-backend-abc1.onrender.com"},
+        )
+        assert unauth.status_code in (401, 503) or unauth.status_code != 200
+
+
+def test_render_external_hostname_rejects_wildcard_and_url() -> None:
+    for bad in ("*.onrender.com", "https://pdm-backend.onrender.com", "pdm.onrender.com:10000"):
+        with pytest.raises(ValidationError, match="RENDER_EXTERNAL_HOSTNAME"):
+            Settings(
+                _env_file=None,
+                app_env="development",
+                database_url="sqlite:///:memory:",
+                load_models_on_startup=False,
+                render_external_hostname=bad,
+            )
