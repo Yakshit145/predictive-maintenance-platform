@@ -139,3 +139,169 @@ def test_home_shell_has_grouped_navigation_and_theme_toggle(monkeypatch) -> None
     toggle.set_value(True).run()
     assert not at.exception
     assert at.session_state["pdm_theme_mode"] == "light"
+
+
+def _make_nav_mock_client(role: str) -> MagicMock:
+    client = MagicMock()
+    client.base_url = "http://127.0.0.1:8000"
+    client.get_me.return_value = {
+        "id": 1 if role == "admin" else 2,
+        "email": f"{role}@example.com",
+        "display_name": role.title(),
+        "role": role,
+        "is_active": True,
+        "email_verified": True,
+    }
+    client.get_health_ready.return_value = {
+        "status": "ready",
+        "rul_model": {"ready": True, "version": "rul-FD001-v1"},
+        "anomaly_model": {"ready": True, "version": "anom-FD001-v1"},
+    }
+    client.get_overview.return_value = {
+        "total_machines": 100,
+        "idle_no_data": 100,
+        "healthy": 0,
+        "warning": 0,
+        "critical": 0,
+        "anomaly_flagged": 0,
+        "active_alerts": 0,
+        "critical_alerts": 0,
+        "machines_with_predictions": 0,
+        "avg_predicted_rul": None,
+    }
+    client.get_machines.return_value = {"items": [], "total": 0}
+    client.get_alerts.return_value = {"items": [], "total": 0}
+    client.logout.return_value = {"status": "ok"}
+    return client
+
+
+def test_navigation_visibility_for_admin_user_and_auth_disabled(monkeypatch) -> None:
+    import streamlit as st
+
+    from dashboard.app.config import get_dashboard_settings
+
+    scenarios = [
+        (True, "admin", True, True),
+        (True, "user", False, False),
+        (False, "user", True, False),
+    ]
+    for auth_enabled, role, expect_sim_control, expect_admin in scenarios:
+        monkeypatch.setenv("DASHBOARD_AUTH_ENABLED", "true" if auth_enabled else "false")
+        get_dashboard_settings.cache_clear()
+
+        captured: dict[str, list[tuple[str, str]]] = {}
+        orig_nav = st.navigation
+
+        def _spy_nav(pages, *args, _store=captured, _orig=orig_nav, **kwargs):
+            for section, items in pages.items():
+                _store[section] = [(p.title, p.url_path) for p in items]
+            return _orig(pages, *args, **kwargs)
+
+        mock_client = _make_nav_mock_client(role)
+        with patch("streamlit.navigation", side_effect=_spy_nav):
+            at = AppTest.from_file(str(PROJECT_ROOT / "dashboard/app/Home.py"), default_timeout=15)
+            at.session_state["api_client"] = mock_client
+            if auth_enabled:
+                at.session_state["pdm_auth_token"] = f"tok-{role}"
+                at.session_state["pdm_auth_user"] = mock_client.get_me.return_value
+            at.run()
+
+        assert not at.exception
+        all_titles = [title for items in captured.values() for title, _ in items]
+        all_urls = [url for items in captured.values() for _, url in items]
+        # No duplicate page registrations or colliding URL paths; <= 12 avoids auto-collapse.
+        assert len(all_titles) == len(set(all_titles))
+        assert len(all_urls) == len(set(all_urls))
+        assert len(all_titles) <= 12
+
+        assert (
+            any(t == "Simulation Control" for t, _ in captured.get("OPERATIONS", []))
+            is expect_sim_control
+        )
+        assert ("Simulation Control" in all_titles) is expect_sim_control
+        assert ("ADMIN" in captured) is expect_admin
+        assert ("Administration" in all_titles) is expect_admin
+
+
+def test_navigation_updates_after_logout_and_admin_login(monkeypatch) -> None:
+    import streamlit as st
+
+    from dashboard.app.config import get_dashboard_settings
+
+    monkeypatch.setenv("DASHBOARD_AUTH_ENABLED", "true")
+    get_dashboard_settings.cache_clear()
+
+    snapshots: list[dict[str, list[str]]] = []
+    orig_nav = st.navigation
+
+    def _spy_nav(pages, *args, **kwargs):
+        snapshots.append({sec: [p.title for p in items] for sec, items in pages.items()})
+        return orig_nav(pages, *args, **kwargs)
+
+    mock_client = _make_nav_mock_client("user")
+    admin_user = {
+        "id": 1,
+        "email": "admin@example.com",
+        "display_name": "Admin",
+        "role": "admin",
+        "is_active": True,
+        "email_verified": True,
+    }
+    with patch("streamlit.navigation", side_effect=_spy_nav):
+        at = AppTest.from_file(str(PROJECT_ROOT / "dashboard/app/Home.py"), default_timeout=15)
+        at.session_state["api_client"] = mock_client
+        at.session_state["pdm_auth_token"] = "tok-user"
+        at.session_state["pdm_auth_user"] = mock_client.get_me.return_value
+        at.run()
+        assert not at.exception
+        assert "Simulation Control" not in snapshots[-1].get("OPERATIONS", [])
+        assert "ADMIN" not in snapshots[-1]
+
+        next(b for b in at.button if b.label == "Log Out").click().run()
+        mock_client.get_me.return_value = admin_user
+        at.session_state["pdm_auth_token"] = "tok-admin"
+        at.session_state["pdm_auth_user"] = admin_user
+        at.run()
+        assert not at.exception
+        assert "Simulation Control" in snapshots[-1].get("OPERATIONS", [])
+        assert snapshots[-1].get("ADMIN") == ["Administration"]
+
+
+def test_direct_access_cannot_bypass_rbac(monkeypatch) -> None:
+    import inspect
+
+    from backend.app.api.v1 import simulator as sim_api
+    from dashboard.app.config import get_dashboard_settings
+
+    monkeypatch.setenv("DASHBOARD_AUTH_ENABLED", "true")
+    get_dashboard_settings.cache_clear()
+
+    # Standard user directly opening Simulation Control wrapper gets 403 and no controls.
+    mock_user = _make_nav_mock_client("user")
+    at_sim = AppTest.from_file(
+        str(PROJECT_ROOT / "dashboard/app/pages/4_Simulation_Control.py"), default_timeout=15
+    )
+    at_sim.session_state["api_client"] = mock_user
+    at_sim.session_state["pdm_auth_token"] = "tok-user"
+    at_sim.session_state["pdm_auth_user"] = mock_user.get_me.return_value
+    at_sim.run()
+    assert not at_sim.exception
+    assert any("403" in e.value for e in at_sim.error)
+    assert not any(b.label == "Start Selected" for b in at_sim.button)
+
+    # All mutating simulator endpoints require backend-enforced admin access.
+    for handler in (
+        sim_api.post_start_session,
+        sim_api.post_pause_session,
+        sim_api.post_resume_session,
+        sim_api.post_reset_session,
+        sim_api.patch_session_speed,
+    ):
+        sig_src = inspect.getsource(handler)
+        assert "require_admin_access" in sig_src
+
+    # Administration view also enforces defense-in-depth admin check.
+    admin_view_src = (PROJECT_ROOT / "dashboard/app/views/admin_overview.py").read_text(
+        encoding="utf-8"
+    )
+    assert "if not is_admin():" in admin_view_src
