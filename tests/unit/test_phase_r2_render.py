@@ -292,3 +292,18 @@ def test_render_external_hostname_rejects_wildcard_and_url() -> None:
                 load_models_on_startup=False,
                 render_external_hostname=bad,
             )
+
+
+def test_streamlit_cloud_requirements_matches_dashboard_requirements() -> None:
+    def _dep_lines(path: Path) -> list[str]:
+        return [
+            line.strip()
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+
+    root_deps = _dep_lines(REPO_ROOT / "requirements-dashboard.txt")
+    cloud_deps = _dep_lines(REPO_ROOT / "dashboard" / "app" / "requirements.txt")
+    assert len(root_deps) == 7
+    assert cloud_deps == root_deps
+    assert not any(line.startswith(("-r", "--requirement")) for line in cloud_deps)
