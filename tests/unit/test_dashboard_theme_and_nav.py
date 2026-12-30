@@ -214,13 +214,18 @@ def test_navigation_visibility_for_admin_user_and_auth_disabled(monkeypatch) -> 
         assert len(all_urls) == len(set(all_urls))
         assert len(all_titles) <= 12
 
+        assert all(t != "Simulation Control" for t, _ in captured.get("OPERATIONS", []))
         assert (
-            any(t == "Simulation Control" for t, _ in captured.get("OPERATIONS", []))
+            any(t == "Simulation Control" for t, _ in captured.get("ADMIN", []))
             is expect_sim_control
         )
         assert ("Simulation Control" in all_titles) is expect_sim_control
-        assert ("ADMIN" in captured) is expect_admin
+        assert ("ADMIN" in captured) is (expect_sim_control or expect_admin)
         assert ("Administration" in all_titles) is expect_admin
+        if expect_sim_control and expect_admin:
+            assert [t for t, _ in captured["ADMIN"]] == ["Simulation Control", "Administration"]
+        elif expect_sim_control:
+            assert [t for t, _ in captured["ADMIN"]] == ["Simulation Control"]
 
 
 def test_navigation_updates_after_logout_and_admin_login(monkeypatch) -> None:
@@ -254,7 +259,7 @@ def test_navigation_updates_after_logout_and_admin_login(monkeypatch) -> None:
         at.session_state["pdm_auth_user"] = mock_client.get_me.return_value
         at.run()
         assert not at.exception
-        assert "Simulation Control" not in snapshots[-1].get("OPERATIONS", [])
+        assert snapshots[-1].get("OPERATIONS") == ["Alerts Center"]
         assert "ADMIN" not in snapshots[-1]
 
         next(b for b in at.button if b.label == "Log Out").click().run()
@@ -263,8 +268,8 @@ def test_navigation_updates_after_logout_and_admin_login(monkeypatch) -> None:
         at.session_state["pdm_auth_user"] = admin_user
         at.run()
         assert not at.exception
-        assert "Simulation Control" in snapshots[-1].get("OPERATIONS", [])
-        assert snapshots[-1].get("ADMIN") == ["Administration"]
+        assert snapshots[-1].get("OPERATIONS") == ["Alerts Center"]
+        assert snapshots[-1].get("ADMIN") == ["Simulation Control", "Administration"]
 
 
 def test_direct_access_cannot_bypass_rbac(monkeypatch) -> None:

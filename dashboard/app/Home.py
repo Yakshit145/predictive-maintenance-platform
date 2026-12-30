@@ -84,8 +84,10 @@ ops_pages = [
         url_path="alerts-center",
     ),
 ]
+
+admin_pages = []
 if admin_mode:
-    ops_pages.append(
+    admin_pages.append(
         st.Page(
             simulation_control.render,
             title="Simulation Control",
@@ -146,14 +148,17 @@ pages: dict[str, list] = {
 }
 
 if auth_enabled and is_admin():
-    pages["ADMIN"] = [
+    admin_pages.append(
         st.Page(
             admin_overview.render,
             title="Administration",
             icon=":material/admin_panel_settings:",
             url_path="administration",
-        ),
-    ]
+        )
+    )
+
+if admin_pages:
+    pages["ADMIN"] = admin_pages
 
 pg = st.navigation(pages, position="sidebar")
 
