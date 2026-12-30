@@ -1,0 +1,79 @@
+# Render Blueprint — Phase R2 Free-Tier Backend (single web service only).
+# No Render database, worker, disk, or paid resource is provisioned here.
+# Pair with Neon Free PostgreSQL and Streamlit Community Cloud (see docs/render_deployment.md).
+
+services:
+  - type: web
+    name: pdm-backend
+    runtime: docker
+    plan: free
+    dockerfilePath: ./docker/Dockerfile.backend
+    dockerContext: .
+    numInstances: 1
+    healthCheckPath: /api/v1/health/live
+    dockerCommand: >-
+      sh -c "python -m backend.app.cli.fetch_artifacts && exec uvicorn backend.app.main:app
+      --host 0.0.0.0 --port ${PORT:-10000} --workers 1 --no-access-log
+      --proxy-headers --forwarded-allow-ips=*"
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AUTH_ENABLED
+        value: "true"
+      - key: EXPOSE_HEALTH_DETAILS
+        value: "false"
+      - key: ENABLE_API_DOCS
+        value: "false"
+      - key: LOAD_MODELS_ON_STARTUP
+        value: "true"
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: HSTS_ENABLED
+        value: "true"
+      - key: SECURITY_HEADERS_ENABLED
+        value: "true"
+      - key: DB_CONNECT_TIMEOUT_S
+        value: "15"
+      - key: DB_POOL_SIZE
+        value: "3"
+      - key: DB_MAX_OVERFLOW
+        value: "5"
+      - key: DB_POOL_RECYCLE_S
+        value: "300"
+      - key: ARTIFACTS_DIR
+        value: /app/artifacts
+      - key: DATASET_PROCESSED_DIR
+        value: /app/data/processed
+      - key: ACTIVE_RUL_VERSION
+        value: rul-FD001-v1
+      - key: ACTIVE_ANOMALY_VERSION
+        value: anom-FD001-v1
+      - key: ASSISTANT_ENABLED
+        value: "false"
+      - key: ASSISTANT_PROVIDER
+        value: disabled
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      # Set all deployment-specific values & secrets manually in Render Dashboard (never commit).
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: SIMULATOR_API_KEY_HASH
+        sync: false
+      - key: EXPECTED_RUL_MANIFEST_SHA256
+        sync: false
+      - key: EXPECTED_ANOMALY_MANIFEST_SHA256
+        sync: false
+      - key: DASHBOARD_ORIGINS
+        sync: false
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: ARTIFACTS_ARCHIVE_URL
+        sync: false
+      - key: ARTIFACTS_ARCHIVE_SHA256
+        sync: false
+      - key: ARTIFACTS_DOWNLOAD_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

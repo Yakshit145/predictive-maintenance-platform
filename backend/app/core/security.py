@@ -19,7 +19,10 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from email_validator import EmailNotValidError, validate_email
 
-# Argon2id tuned for responsive yet strong password hashing (RFC 9106 / OWASP guidance)
+# Argon2id tuned for responsive yet strong password hashing (RFC 9106 / OWASP guidance).
+# Bound concurrent 64 MiB hashes to keep peak RAM safe on 512 MB hosts (e.g., Render Free)
+# without weakening Argon2id parameters or blocking the asyncio event loop.
+_ARGON2_SEMAPHORE = threading.BoundedSemaphore(value=2)
 _PASSWORD_HASHER = PasswordHasher(
     time_cost=2,
     memory_cost=65536,  # 64 MiB
@@ -56,19 +59,21 @@ def validate_password_strength(password: str) -> None:
 
 
 def hash_password(password: str) -> str:
-    """Hash a plaintext password using Argon2id."""
-    return _PASSWORD_HASHER.hash(password)
+    """Hash a plaintext password using Argon2id with bounded memory concurrency."""
+    with _ARGON2_SEMAPHORE:
+        return _PASSWORD_HASHER.hash(password)
 
 
 def verify_password(password: str, password_hash: str | None) -> tuple[bool, bool]:
-    """Verify password in constant time.
+    """Verify password in constant time with bounded memory concurrency.
 
     Returns (is_valid, needs_rehash). Always executes Argon2id verification even when
     password_hash is None to mitigate timing-based account enumeration.
     """
     target_hash = password_hash if password_hash else _DUMMY_PASSWORD_HASH
     try:
-        _PASSWORD_HASHER.verify(target_hash, password)
+        with _ARGON2_SEMAPHORE:
+            _PASSWORD_HASHER.verify(target_hash, password)
         if not password_hash:
             return False, False
         return True, _PASSWORD_HASHER.check_needs_rehash(target_hash)

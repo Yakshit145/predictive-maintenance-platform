@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -36,6 +38,33 @@ class DashboardSettings(BaseSettings):
         return value.rstrip("/")
 
 
+_SECRET_KEYS = (
+    "BACKEND_API_URL",
+    "DASHBOARD_API_TIMEOUT_S",
+    "DASHBOARD_ASSISTANT_TIMEOUT_S",
+    "DASHBOARD_DEFAULT_REFRESH_S",
+    "DASHBOARD_FLEET_LIMIT",
+    "DASHBOARD_SERIES_LIMIT",
+    "DASHBOARD_AUTH_ENABLED",
+)
+
+
+def _read_streamlit_secrets() -> dict[str, Any]:
+    """Read supported top-level keys from st.secrets when running on Streamlit Cloud."""
+    try:
+        import streamlit as st
+
+        raw = st.secrets
+        return {k: raw[k] for k in _SECRET_KEYS if k in raw}
+    except Exception:
+        return {}
+
+
 @lru_cache(maxsize=1)
 def get_dashboard_settings() -> DashboardSettings:
-    return DashboardSettings()
+    overrides: dict[str, Any] = {}
+    for key, value in _read_streamlit_secrets().items():
+        # Explicit environment variables always take precedence over st.secrets.
+        if key not in os.environ and value is not None:
+            overrides[key.lower()] = value
+    return DashboardSettings(**overrides)
