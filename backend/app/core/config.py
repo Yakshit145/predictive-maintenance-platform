@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -60,10 +61,15 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     expose_health_details: bool | None = None
 
-    # Server & CORS (explicit methods/headers matching actual API routes)
+    # Server, CORS & production edge hardening (explicit methods/headers matching actual API routes)
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
     dashboard_origins: str = "http://localhost:8501"
+    allowed_hosts: str = "*"
+    enable_api_docs: bool | None = None
+    trusted_proxy_cidrs: str = ""
+    security_headers_enabled: bool = True
+    hsts_enabled: bool = False
     cors_allow_methods: tuple[str, ...] = ("GET", "POST", "PATCH", "OPTIONS")
     cors_allow_headers: tuple[str, ...] = (
         "Content-Type",
@@ -252,6 +258,26 @@ class Settings(BaseSettings):
         path = Path(value)
         return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
 
+    @field_validator("trusted_proxy_cidrs", mode="before")
+    @classmethod
+    def _validate_trusted_proxy_cidrs(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        raw = str(value).strip()
+        if not raw:
+            return ""
+        for entry in raw.split(","):
+            token = entry.strip()
+            if not token:
+                continue
+            try:
+                ipaddress.ip_network(token, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid TRUSTED_PROXY_CIDRS entry '{token}'. Use IP or CIDR notation."
+                ) from exc
+        return raw
+
     @field_validator("anomaly_alert_severity", mode="before")
     @classmethod
     def _validate_anomaly_severity(cls, value: Any) -> str:
@@ -357,6 +383,27 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.dashboard_origins.split(",") if origin.strip()]
+
+    @property
+    def allowed_hosts_list(self) -> list[str]:
+        return [host.strip() for host in self.allowed_hosts.split(",") if host.strip()]
+
+    @property
+    def effective_enable_api_docs(self) -> bool:
+        if self.enable_api_docs is not None:
+            return self.enable_api_docs
+        return self.app_env == "development"
+
+    @property
+    def trusted_proxy_networks(
+        self,
+    ) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+        nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for entry in self.trusted_proxy_cidrs.split(","):
+            token = entry.strip()
+            if token:
+                nets.append(ipaddress.ip_network(token, strict=False))
+        return tuple(nets)
 
     @property
     def active_rul_artifact_dir(self) -> Path:

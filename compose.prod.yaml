@@ -1,0 +1,102 @@
+# Production Docker Compose overlay (Phase D2) — DO NOT modify compose.yaml for prod.
+# Usage (from repository root with a server-only .env.prod containing real secrets):
+#   docker compose -f compose.yaml -f compose.prod.yaml --env-file .env.prod config --quiet
+#   docker compose -f compose.yaml -f compose.prod.yaml --env-file .env.prod up -d --wait
+#
+# Guarantees:
+#   - ONLY caddy binds host ports 80 and 443; backend, dashboard, and postgres have NO public ports.
+#   - caddy uses a fixed IP on edge_net so FastAPI/Uvicorn trust proxy headers strictly from caddy.
+#   - APP_ENV=production enforces AUTH_ENABLED=true, manifest SHA-256 pins, strong DB password,
+#     SESSION_SECRET (>=32 chars), SIMULATOR_API_KEY_HASH, and disabled public API docs.
+#   - Never run `docker compose down -v` in production; pgdata and caddy_data persist state.
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      dashboard:
+        condition: service_healthy
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN:?Set APP_DOMAIN in .env.prod}"
+      CADDY_EMAIL: "${CADDY_EMAIL:?Set CADDY_EMAIL in .env.prod for ACME TLS notices}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - type: bind
+        source: ./deploy/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      edge_net:
+        ipv4_address: "${CADDY_EDGE_IP:-172.30.0.10}"
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  migrate:
+    environment:
+      APP_ENV: "production"
+      AUTH_ENABLED: "true"
+
+  backend:
+    ports: !reset []
+    environment:
+      APP_ENV: "production"
+      AUTH_ENABLED: "true"
+      EXPOSE_HEALTH_DETAILS: "false"
+      ENABLE_API_DOCS: "${ENABLE_API_DOCS:-false}"
+      SESSION_COOKIE_SECURE: "true"
+      HSTS_ENABLED: "${HSTS_ENABLED:-true}"
+      SECURITY_HEADERS_ENABLED: "true"
+      DASHBOARD_ORIGINS: "https://${APP_DOMAIN:?Set APP_DOMAIN in .env.prod}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-${APP_DOMAIN:?Set APP_DOMAIN in .env.prod},backend,127.0.0.1,localhost}"
+      TRUSTED_PROXY_CIDRS: "${TRUSTED_PROXY_CIDRS:-172.30.0.10/32}"
+      EXPECTED_RUL_MANIFEST_SHA256: "${EXPECTED_RUL_MANIFEST_SHA256:?Set EXPECTED_RUL_MANIFEST_SHA256 in .env.prod}"
+      EXPECTED_ANOMALY_MANIFEST_SHA256: "${EXPECTED_ANOMALY_MANIFEST_SHA256:?Set EXPECTED_ANOMALY_MANIFEST_SHA256 in .env.prod}"
+      SIMULATOR_API_KEY_HASH: "${SIMULATOR_API_KEY_HASH:?Set SIMULATOR_API_KEY_HASH in .env.prod}"
+    command:
+      - uvicorn
+      - backend.app.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --no-access-log
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "${CADDY_EDGE_IP:-172.30.0.10}"
+    networks:
+      - db_net
+      - app_net
+      - edge_net
+
+  dashboard:
+    ports: !reset []
+    environment:
+      DASHBOARD_AUTH_ENABLED: "true"
+    networks:
+      - app_net
+      - edge_net
+
+networks:
+  edge_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: "${EDGE_NET_SUBNET:-172.30.0.0/28}"
+
+volumes:
+  caddy_data:
+  caddy_config:

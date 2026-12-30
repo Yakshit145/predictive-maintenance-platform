@@ -1,0 +1,59 @@
+# Production Caddy reverse proxy configuration (Phase D2)
+# - Automatic Let's Encrypt HTTPS + HTTP->HTTPS redirect (built into Caddy).
+# - Same-origin routing: /api/* -> FastAPI backend, /* (incl. WebSockets) -> Streamlit dashboard.
+# - Sensitive auth/key headers are stripped from access logs.
+{
+	email {$CADDY_EMAIL}
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$APP_DOMAIN} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>headers>X-Simulator-Api-Key delete
+				resp_headers>Set-Cookie delete
+			}
+		}
+	}
+
+	# Block public interactive API docs/schema endpoints at the edge.
+	@blocked_docs path /docs /docs/* /redoc /redoc/* /openapi.json
+	respond @blocked_docs 404
+
+	# FastAPI REST backend (same origin as dashboard).
+	handle /api/* {
+		reverse_proxy backend:8000 {
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# Streamlit dashboard and WebSocket stream (/_stcore/stream).
+	handle {
+		reverse_proxy dashboard:8501 {
+			flush_interval -1
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+}

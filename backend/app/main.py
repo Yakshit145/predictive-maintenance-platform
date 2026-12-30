@@ -12,6 +12,7 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -48,13 +49,21 @@ def create_app(
         yield
         logger.info("FastAPI shutdown complete", extra={"event": "app_shutdown"})
 
+    docs_enabled = cfg.effective_enable_api_docs
     app = FastAPI(
         title=cfg.app_name,
         version=cfg.app_version,
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
     app.state.settings = cfg
     app.state.model_manager = model_manager or ModelManager()
+
+    allowed_hosts = cfg.allowed_hosts_list
+    if allowed_hosts and "*" not in allowed_hosts:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
     allow_creds = "*" not in cfg.cors_origins_list
     app.add_middleware(
@@ -74,6 +83,21 @@ def create_app(
             response = await call_next(request)
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             response.headers["X-Request-ID"] = req_id
+            if cfg.security_headers_enabled:
+                response.headers.setdefault("X-Content-Type-Options", "nosniff")
+                response.headers.setdefault("X-Frame-Options", "DENY")
+                response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+                response.headers.setdefault(
+                    "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+                )
+                if cfg.hsts_enabled:
+                    response.headers.setdefault(
+                        "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+                    )
+                if request.url.path.startswith(
+                    ("/api/v1/auth", "/api/v1/admin", "/api/v1/assistant")
+                ):
+                    response.headers.setdefault("Cache-Control", "no-store")
             logger.info(
                 "HTTP request completed",
                 extra={

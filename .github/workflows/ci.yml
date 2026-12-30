@@ -118,44 +118,7 @@ jobs:
           EOF
 
       - name: Verify ignored runtime files and secrets are not tracked
-        run: |
-          python - <<'EOF'
-          import re
-          import subprocess
-          from pathlib import Path
-
-          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-
-          forbidden_files = []
-          for p in tracked:
-              norm = p.replace("\\", "/")
-              name = Path(norm).name
-              if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
-                  forbidden_files.append(norm)
-              elif norm.startswith(("data/raw/", "data/processed/", "data/interim/", "artifacts/")):
-                  if name != ".gitkeep":
-                      forbidden_files.append(norm)
-          assert not forbidden_files, f"Disallowed tracked runtime/secret files: {forbidden_files}"
-
-          secret_patterns = [
-              ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
-              ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-              ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{36,}\b")),
-              ("openai_compatible_key", re.compile(r"\bsk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{32,}\b")),
-          ]
-          hits = []
-          skip_suffixes = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".joblib", ".zip"}
-          for rel in tracked:
-              path = Path(rel)
-              if path.suffix.lower() in skip_suffixes or not path.is_file():
-                  continue
-              text = path.read_text(encoding="utf-8", errors="ignore")
-              for label, pat in secret_patterns:
-                  if pat.search(text):
-                      hits.append((rel, label))
-          assert not hits, f"Potential hardcoded credentials detected (file, rule): {hits}"
-          print(f"Hygiene OK across {len(tracked)} tracked files.")
-          EOF
+        run: python scripts/check_secrets.py
 
   automated-tests:
     name: Automated Tests (Unit, Dashboard & PostgreSQL 16)
@@ -247,12 +210,20 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Validate Docker Compose configuration
+      - name: Validate Docker Compose configuration (local + production overlay)
         env:
           POSTGRES_DB: pdm_db
           POSTGRES_USER: pdm_user
           POSTGRES_PASSWORD: ci_compose_validation_only
-        run: docker compose config --quiet
+          APP_DOMAIN: example.invalid
+          CADDY_EMAIL: ops@example.invalid
+          ALLOWED_HOSTS: example.invalid,backend,127.0.0.1,localhost
+          EXPECTED_RUL_MANIFEST_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+          EXPECTED_ANOMALY_MANIFEST_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+          SIMULATOR_API_KEY_HASH: "0000000000000000000000000000000000000000000000000000000000000000"
+        run: |
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.prod.yaml config --quiet
 
       - name: Build backend image
         run: docker build -f docker/Dockerfile.backend -t pdm-backend:ci .

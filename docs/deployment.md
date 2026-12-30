@@ -225,11 +225,50 @@ flowchart LR
 
 ---
 
-## 6. Production Reverse-Proxy, HTTPS & Deployment Checklist (Not Yet Deployed)
-No live public production deployment has been performed yet. Before exposing this platform publicly:
-1. Terminate **HTTPS/TLS** behind a reverse proxy (e.g., Caddy or Nginx) routing `/` to Streamlit (with WebSocket upgrade support) and `/api/` to FastAPI on the **same origin** (required for `SESSION_COOKIE_SECURE=true`, cookie CSRF hygiene, and seamless Google OAuth callbacks).
-2. Set `APP_ENV=production`, `AUTH_ENABLED=true`, strong `POSTGRES_PASSWORD`, `SESSION_SECRET` (`>=32` chars), `SIMULATOR_API_KEY_HASH`, `EXPECTED_RUL_MANIFEST_SHA256`, `EXPECTED_ANOMALY_MANIFEST_SHA256`, `DASHBOARD_ORIGINS`, and `EXPOSE_HEALTH_DETAILS=false`.
-3. Replace single-worker in-memory rate limiters and assistant conversation storage with Redis or PostgreSQL backing before running multiple backend workers/replicas.
-4. Configure automated off-host `pg_dump` backups, log rotation/monitoring, and an email verification provider (currently unconfigured).
-5. On a split free-tier topology, consider managed PostgreSQL + FastAPI container + Streamlit host + local/on-demand simulator (running all five containers on one small free-tier instance is generally not feasible due to memory/background-worker constraints).
-6. For the optional AI Maintenance Assistant, keep `ASSISTANT_ENABLED=false` and `ASSISTANT_PROVIDER=disabled` unless you explicitly configure backend-only Google AI Studio credentials (`ASSISTANT_ENABLED=true`, `ASSISTANT_PROVIDER=gemini`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.5-flash-lite`). Never pass `GEMINI_API_KEY` into `dashboard`, `simulator`, or `migrate`, and monitor Google AI Studio quota/billing limits. See [docs/assistant.md](assistant.md).
+## 6. Production Overlay (`compose.prod.yaml` + `deploy/Caddyfile`, Phase D2)
+
+The local development workflow (`docker compose --env-file .env up -d`) remains unchanged. For a single-host HTTPS deployment behind **Caddy**, layer `compose.prod.yaml` on top of `compose.yaml` using a separate server-only `.env.prod` file (never committed):
+
+```bash
+# Validate merged local + production configuration
+docker compose -f compose.yaml -f compose.prod.yaml --env-file .env.prod config --quiet
+
+# Start stack (ONLY caddy publishes ports 80 and 443)
+docker compose -f compose.yaml -f compose.prod.yaml --env-file .env.prod up -d --wait
+```
+
+### Required `.env.prod` variables (names only — never commit values)
+- **Domain & TLS:** `APP_DOMAIN`, `CADDY_EMAIL`, `ALLOWED_HOSTS` *(include internal names: `<domain>,backend,127.0.0.1,localhost`)*
+- **Database:** `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` *(strong random password)*
+- **Auth & Simulator:** `SESSION_SECRET` *(>=32 chars)*, `SIMULATOR_API_KEY_HASH`, `SIM_API_KEY`
+- **Model Integrity Pins:** `EXPECTED_RUL_MANIFEST_SHA256`, `EXPECTED_ANOMALY_MANIFEST_SHA256`
+- **Edge Hardening (optional overrides):** `ENABLE_API_DOCS` *(default `false`)*, `TRUSTED_PROXY_CIDRS` *(default `172.30.0.10/32`)*, `CADDY_EDGE_IP` *(default `172.30.0.10`)*, `EDGE_NET_SUBNET` *(default `172.30.0.0/28`)*, `HSTS_ENABLED` *(default `true`)*
+- **Optional Gemini Assistant (backend only):** `ASSISTANT_ENABLED`, `ASSISTANT_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`
+
+### Edge Routing, Proxy Trust & Security Controls
+- **Caddy ([deploy/Caddyfile](../deploy/Caddyfile)):** Provisions automatic Let's Encrypt TLS, redirects HTTP → HTTPS, sets HSTS and browser security headers, strips `Authorization`/`Cookie`/`Set-Cookie`/`X-Simulator-API-Key` from access logs, blocks `/docs`, `/redoc`, and `/openapi.json` (`404`), routes `/api/*` to `backend:8000`, and proxies `/` (including Streamlit WebSocket `/_stcore/stream` with `flush_interval -1`) to `dashboard:8501`.
+- **FastAPI:** Enforces `TrustedHostMiddleware` (when `ALLOWED_HOSTS` excludes `*`), disables `/docs`/`/redoc`/`/openapi.json` when `APP_ENV=production`, emits security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, optional `HSTS`, and `Cache-Control: no-store` on auth/admin/assistant paths), and trusts `X-Forwarded-For` **strictly** from `TRUSTED_PROXY_CIDRS` (selecting the rightmost untrusted hop to defeat spoofed headers).
+- **Host firewall:** Permit only ports `22` (key-only SSH), `80`, and `443`. Never publish `5432`, `8000`, or `8501` publicly.
+- **CI secret scanning ([scripts/check_secrets.py](../scripts/check_secrets.py)):** Scans tracked files for private keys, AWS keys, GitHub tokens, `sk-*` keys, and Google AI Studio key formats (`AIza...` and `AQ.Ab8...`).
+
+### Automated Non-Destructive Backups & Safe Restore Drill
+Use [scripts/backup_postgres.sh](../scripts/backup_postgres.sh) (Docker mode by default; supports `BACKUP_MODE=direct` with `DATABASE_URL` for managed PostgreSQL):
+
+```bash
+# Create & verify a custom-format backup (never modifies or deletes the database)
+PG_CONTAINER=pdm-platform-postgres-1 PG_USER=pdm_user PG_DB=pdm_db \
+  BACKUP_DIR=/var/backups/pdm ./scripts/backup_postgres.sh
+```
+
+The script applies `umask 077`, writes to a temporary file, verifies the archive TOC with `pg_restore --list`, atomically moves the `.dump` file into place, and prints its byte size and SHA-256 digest. Sync backups to encrypted off-host storage and run a monthly restore test into a separate database (`pdm_restore_test`).
+
+---
+
+## 7. Pre-Launch Checklist (Not Yet Deployed)
+No live public cloud deployment has been performed yet (Phase D3+). Before exposing this platform publicly:
+1. Provision a host (e.g., Hetzner CX22 or Oracle Cloud Always Free ARM), upload frozen `artifacts/` and `data/processed/` files securely, and verify SHA-256 checksums.
+2. Create server-only `.env.prod` with freshly rotated secrets (rotate the local `.env` Gemini key if previously echoed in logs) and set Google AI Studio quota/billing alerts.
+3. Validate Caddy TLS issuance, HTTP→HTTPS redirect, WebSockets, distinct client IPs behind the proxy, and auth/RBAC/Gemini smoke tests.
+4. Schedule daily runs of `scripts/backup_postgres.sh` + off-host sync + uptime monitoring.
+5. Before scaling beyond `1` Uvicorn worker/replica, replace single-worker in-memory rate limiters and assistant conversation storage with Redis or PostgreSQL backing.
+6. Email verification/password reset and live Google OAuth 2.0 sign-in remain unconfigured/unverified until tested against real providers on the same-origin HTTPS domain.

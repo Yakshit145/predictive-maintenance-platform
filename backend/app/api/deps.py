@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from urllib.parse import urlparse
 
@@ -21,7 +22,35 @@ _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 def get_client_ip(request: Request) -> str | None:
-    return request.client.host if request.client else None
+    """Return client IP, trusting X-Forwarded-For only from configured proxy CIDRs."""
+    peer = request.client.host if request.client else None
+    if not peer:
+        return None
+    settings = get_runtime_settings(request)
+    trusted_nets = settings.trusted_proxy_networks
+    if not trusted_nets:
+        return peer
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if not any(peer_ip in net for net in trusted_nets):
+        return peer
+    xff = request.headers.get("X-Forwarded-For")
+    if not xff:
+        return peer
+    # Walk right-to-left and pick the first valid hop not belonging to a trusted proxy.
+    for raw_hop in reversed(xff.split(",")):
+        hop = raw_hop.strip()
+        if not hop:
+            continue
+        try:
+            hop_ip = ipaddress.ip_address(hop)
+        except ValueError:
+            continue
+        if not any(hop_ip in net for net in trusted_nets):
+            return str(hop_ip)
+    return peer
 
 
 def get_user_agent(request: Request) -> str | None:
