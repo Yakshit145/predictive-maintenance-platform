@@ -23,20 +23,21 @@ This guide deploys a **no-credit-card** recruiter demo using the Phase R2 additi
 ## Step 1 — Create a Neon Free PostgreSQL Project
 
 1. Sign up at https://neon.tech (no credit card required) and create a project running **PostgreSQL 16**.
-2. Copy the **pooled or direct TLS connection string** (`postgresql://...?sslmode=require`).
-3. Convert the scheme for SQLAlchemy `psycopg` v3:
-   `postgresql+psycopg://<user>:<password>@<host>/<db>?sslmode=require`
-4. Never commit this URL or paste it into Streamlit Community Cloud.
+2. Copy **both** TLS connection strings (`sslmode=require`, `channel_binding=require`):
+   - **Pooled URL** (`-pooler` host) → convert scheme to `postgresql+psycopg://...` and use for **Render runtime** (`DATABASE_URL`).
+   - **Direct / unpooled URL** (non-pooler host) → convert scheme to `postgresql+psycopg://...` and use for **one-time Alembic migrations, seeding, and `create_admin`**.
+3. Store Neon URLs separately in your local gitignored `.env.neon` (never in `.env`, never in Git, and never in Streamlit Community Cloud).
 
 ---
 
 ## Step 2 — Run Migrations & One-Time Seed Safely (From Local Machine)
 
-The `data/processed/ml_reports/*` files (`~596 KB`) are only needed during initial seeding and do **not** need to be uploaded to Render.
+The `data/processed/ml_reports/*` files (`~596 KB`) are only needed during initial seeding and do **not** need to be uploaded to Render. **Use the direct (unpooled) Neon URL** so advisory locks and transactional DDL behave reliably:
 
 ```powershell
-# Run in PowerShell with your local .venv (replace placeholder with your Neon URL)
-$env:DATABASE_URL = "postgresql+psycopg://<user>:<password>@<neon-host>/<db>?sslmode=require"
+# Load ONLY NEON_DATABASE_URL_UNPOOLED from gitignored .env.neon into this shell command
+$directLine = Get-Content .env.neon | Where-Object { $_ -like 'NEON_DATABASE_URL_UNPOOLED=*' } | Select-Object -First 1
+$env:DATABASE_URL = $directLine.Substring('NEON_DATABASE_URL_UNPOOLED='.Length)
 .\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
 .\.venv\Scripts\python.exe -m backend.app.db.seed
 Remove-Item Env:DATABASE_URL
@@ -74,7 +75,7 @@ At container startup, `python -m backend.app.cli.fetch_artifacts` verifies the a
 
    | Variable | Notes |
    | :--- | :--- |
-   | `DATABASE_URL` | Neon `postgresql+psycopg://...?sslmode=require` |
+   | `DATABASE_URL` | **Pooled** Neon URL (`postgresql+psycopg://...?sslmode=require&channel_binding=require`) |
    | `SESSION_SECRET` | Random `>=32` chars (`secrets.token_urlsafe(48)`) |
    | `SIMULATOR_API_KEY_HASH` | SHA-256 hex digest of your simulator key |
    | `EXPECTED_RUL_MANIFEST_SHA256` | SHA-256 hex digest of `rul-FD001-v1/manifest.json` |

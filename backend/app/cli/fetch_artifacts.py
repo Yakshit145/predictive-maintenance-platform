@@ -165,7 +165,10 @@ def download_archive_bytes(
 ) -> bytes:
     """Download an HTTPS artifact archive with optional Bearer token and hard byte cap."""
     validated_url = _validate_archive_url(url)
-    headers = {"Accept": "application/octet-stream"}
+    headers = {
+        "Accept": "application/octet-stream",
+        "User-Agent": "pdm-artifact-bootstrap/1.0",
+    }
     if bearer_token and bearer_token.strip():
         headers["Authorization"] = f"Bearer {bearer_token.strip()}"
     req = urllib.request.Request(url=validated_url, headers=headers, method="GET")
