@@ -1,6 +1,6 @@
 # AI-Powered Predictive Maintenance & Failure Early Warning Platform
 
-[![CI](https://github.com/Yakshit145/predictive-maintenance-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Yakshit145/predictive-maintenance-platform/actions/runs/52590133751)
+[![CI](https://github.com/Yakshit145/predictive-maintenance-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Yakshit145/predictive-maintenance-platform/actions/workflows/ci.yml)
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
@@ -13,7 +13,7 @@ A software-only, end-to-end industrial predictive maintenance platform that esti
 - **Verified RUL Performance (Official Final-Cycle Test, `n=100` held-out engines):** RMSE **`18.19`** · MAE **`13.26`** · R² **`0.8085`** *(see full scope breakdown below; these reflect one final observed cycle per engine, not full-trajectory accuracy)*.
 - **Production-Style Architecture:** Isolated 5-service Docker Compose stack (`db_net internal: true`, non-root UID `10001`), SQLAlchemy 2.x + Alembic, composite foreign-key integrity, and an async REST sensor simulator with heartbeat healthcheck.
 - **Security & Governance:** Argon2id hashing, SHA-256-hashed opaque server-side sessions, `user`/`admin` RBAC, CSRF protection, last-active-admin safeguards, redacted audit logs, and an Administration Control Center.
-- **Verified Quality:** **`225 passed, 0 failed, 0 skipped`** in local PostgreSQL 16 verification · **4/4 GitHub Actions CI jobs passed** ([Run `52590133751`](https://github.com/Yakshit145/predictive-maintenance-platform/actions/runs/52590133751)) on commit `2286447`.
+- **Verified Quality:** **`271 passed, 0 failed, 0 skipped`** in the latest full PostgreSQL-backed suite (`da72374`) · **`92 passed, 0 failed`** in the latest dashboard & navigation suite (`35bff07`). *(Latest GitHub Actions runs are available via the CI badge above.)*
 
 > **Disclaimer:** RUL predictions are statistical estimates under simulated C-MAPSS degradation—not guaranteed failure times. Anomaly flags and maintenance alerts indicate unusual sensor patterns relative to a healthy baseline and **never** represent confirmed mechanical failures. Physical sensor names and units are intentionally omitted where NASA documentation does not define them.
 
@@ -28,6 +28,21 @@ Reactive maintenance causes unplanned downtime, while fixed-interval servicing r
 - Enforce **backend-owned authentication, RBAC, CSRF protection, and audit logging** in FastAPI.
 - Provide an optional **read-only, evidence-grounded AI Maintenance Assistant** (safely disabled by default when no external LLM key is configured).
 - Replay authentic historical sensor observations strictly over REST without physical hardware.
+
+---
+
+## Live Demo & Free-Tier Deployment
+
+A free-tier deployment blueprint is provided for recruiter demonstrations (**Render Free** Docker backend + **Neon Free** PostgreSQL + **Streamlit Community Cloud** frontend). Full setup instructions: [docs/render_deployment.md](docs/render_deployment.md).
+
+- **Backend:** Render Free Web Service (`--workers 1`, binds `$PORT`, `/api/v1/health/live` & `/api/v1/health/ready`, `ENABLE_API_DOCS=false`).
+- **Database:** Neon Free serverless PostgreSQL (`sslmode=require`, Alembic revision `0002_auth_rbac_audit`).
+- **Frontend:** Streamlit Community Cloud (`dashboard/app/Home.py`, dependencies in `dashboard/app/requirements.txt`).
+- **Production Disclosures:**
+  - **Cold starts:** Render Free sleeps after `15 min` idle (`~50s` wake-up); Neon scales to zero after `5 min` idle (`~1–2s` wake-up); Streamlit Cloud sleeps after `12h`.
+  - **No hosted simulator / background worker:** Render Free does not include a continuous background worker. Live telemetry ingestion is driven from the standalone simulator run externally with `SIM_API_KEY`.
+  - **AI Maintenance Assistant disabled in deployed production:** `render.yaml` sets `ASSISTANT_ENABLED="false"` and `ASSISTANT_PROVIDER=disabled`, so Gemini is **not** enabled on the deployed Render service unless explicitly configured with `GEMINI_API_KEY`.
+  - **Google OAuth disabled on split-domain free hosting:** Email/password authentication and RBAC operate via Bearer tokens in per-tab `st.session_state`.
 
 ---
 
@@ -202,7 +217,7 @@ erDiagram
 
 ## Key REST API Endpoints
 
-All endpoints are served under `/api/v1` (interactive docs at `http://127.0.0.1:8000/docs`).
+All endpoints are served under `/api/v1` (interactive docs at `http://127.0.0.1:8000/docs` in local development; disabled in production when `ENABLE_API_DOCS=false`).
 
 | Method & Path | Access | Purpose |
 | :--- | :--- | :--- |
@@ -240,9 +255,9 @@ Grouped `st.navigation()` with **Dark Industrial** (default) and **Light Industr
 | **MONITOR** | **Machine Details** | `user`, `admin` | Diagnostics, self-history comparison, **`Manual & What-If`** lab, **Ask Assistant** handoff |
 | **MONITOR** | **Sensor Exploration** | `user`, `admin` | Faceted independent-axis sensor trends, z-score overlay, cycle gaps, cross-machine comparison with error warnings |
 | **OPERATIONS** | **Alerts Center** | `user`, `admin` *(resolve: `admin`)* | Search/group alerts, capped-window clarity, acknowledge (`user`/`admin`), manual resolve (`admin`), on-demand resolved history |
-| **OPERATIONS** | **Simulation Control** | `admin` only | Start, pause, resume, speed control, batch progress feedback, and confirmed session reset |
 | **INTELLIGENCE** | **Model Analytics** | `user`, `admin` | Frozen model metadata, full-width KPI cards, 16-candidate train-only CV benchmark, isolated offline evals |
-| **INTELLIGENCE** | **AI Maintenance Assistant** | `user`, `admin` *(read-only)* | Grounded Q&A over backend evidence, machine/session scoping, reset confirmation |
+| **INTELLIGENCE** | **AI Maintenance Assistant** | `user`, `admin` *(read-only)* | Grounded Q&A over backend evidence, machine/session scoping, reset confirmation (disabled in production until configured) |
+| **ADMIN** | **Simulation Control** | `admin` only | Start, pause, resume, speed control, batch progress feedback, and confirmed session reset |
 | **ADMIN** | **Administration** | `admin` only | Full **User Management** (activate/deactivate, role updates, last-admin protection) & on-demand **Audit Log Viewer** |
 
 ---
@@ -317,22 +332,27 @@ Full details: [docs/authentication.md](docs/authentication.md)
 
 ```text
 predictive-maintenance-platform/
-├── .github/workflows/ci.yml      # GitHub Actions CI (4/4 jobs passing on main)
+├── .github/workflows/ci.yml      # GitHub Actions CI workflow
 ├── .streamlit/config.toml        # Dual Dark/Light native Streamlit theme config
 ├── docker/                       # Service Dockerfiles (backend, simulator, dashboard)
+├── deploy/                       # Reverse-proxy config (Caddyfile) for self-hosted HTTPS
+├── scripts/                      # Hygiene scanner, artifact packager, Postgres backup script
 ├── configs/app_config.yaml       # Non-secret defaults (URLs, subset map, alert thresholds)
 ├── backend/
 │   ├── alembic.ini & alembic/    # Migrations (0001_initial_schema, 0002_auth_rbac_audit)
-│   └── app/                      # FastAPI routers, deps, schemas, DB, auth, ML, assistant/
+│   ├── start_render.sh           # Render Free startup (artifact verify + single-worker Uvicorn)
+│   └── app/                      # FastAPI routers, deps, schemas, DB, auth, ML, assistant/, cli/
 ├── simulator/app/                # Standalone async REST replay worker + heartbeat
-├── dashboard/app/                # Home shell, auth_state, api_client, design_system, views/
+├── dashboard/app/                # Home shell, auth_state, api_client, design_system, views/, requirements.txt
 ├── ml/                           # Data pipeline, causal features, training, registry
 ├── tests/                        # Unit, SQLite & PostgreSQL 16 integration, AppTests
-├── docs/                         # data_pipeline, ml_methodology, authentication, assistant, deployment
+├── docs/                         # data_pipeline, ml_methodology, authentication, assistant, deployment, render_deployment
 │   └── screenshots/              # Genuine Chrome captures
 ├── data/                         # sample/ tracked; raw/, processed/, interim/ gitignored
 ├── artifacts/                    # Frozen ML bundles (gitignored)
-├── compose.yaml                  # 5-service isolated Docker Compose stack
+├── compose.yaml                  # 5-service isolated local Docker Compose stack
+├── compose.prod.yaml             # Production HTTPS overlay (Caddy + hardened backend)
+├── render.yaml                   # Render Free Docker Blueprint
 └── requirements*.txt             # Split service deps + umbrella & dev requirements
 ```
 
@@ -393,8 +413,9 @@ $env:POSTGRES_TEST_URL = "postgresql+psycopg://<user>:<password>@127.0.0.1:5432/
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-- **Local PostgreSQL 16 verification:** **`225 passed, 0 failed, 0 skipped`** (`1` non-blocking `StarletteDeprecationWarning`), Ruff `All checks passed!` (`160 files already formatted`), Compose valid, `5/5` model artifact SHA-256 checksums verified.
-- **GitHub Actions CI ([Run `52590133751`](https://github.com/Yakshit145/predictive-maintenance-platform/actions/runs/52590133751), commit `2286447`):** **`4/4 jobs passed`** — *Repository & Artifact Hygiene*, *Code Quality (Ruff)*, *Automated Tests (Unit, Dashboard & PostgreSQL 16)*, and *Docker Build & Compose Validation*.
+- **Full PostgreSQL-backed suite (commit `da72374`):** **`271 passed, 0 failed, 0 skipped`**.
+- **Dashboard & navigation suite (commit `35bff07`):** **`92 passed, 0 failed`** (`1` non-blocking `StarletteDeprecationWarning`), Ruff lint & format passed, secret scanner clean (`217` tracked files).
+- **GitHub Actions CI:** Workflow definitions live in `.github/workflows/ci.yml` (*Repository & Artifact Hygiene*, *Code Quality (Ruff)*, *Automated Tests*, and *Docker Build & Compose Validation*). See the CI badge at the top of this README for current run status.
 
 ---
 
@@ -405,13 +426,14 @@ $env:POSTGRES_TEST_URL = "postgresql+psycopg://<user>:<password>@127.0.0.1:5432/
 - [docs/authentication.md](docs/authentication.md) — Argon2id, opaque sessions, RBAC, Google OAuth PKCE, CSRF, admin bootstrap, and Admin Center.
 - [docs/assistant.md](docs/assistant.md) — Google AI Studio setup (`GEMINI_API_KEY`/`GEMINI_MODEL`), 9 read-only tools, bounded function calling, concurrency protections, and limitations.
 - [docs/deployment.md](docs/deployment.md) — Docker Compose mounts, simulator healthcheck, `pg_dump`/`pg_restore` backups, production checklist, and troubleshooting.
+- [docs/render_deployment.md](docs/render_deployment.md) — Free-tier deployment guide (Render Free + Neon Free + Streamlit Community Cloud).
 
 ---
 
 ## Known Limitations & Future Improvements
 
-- **No live public production deployment:** Intended for local portfolio demonstration today. Public hosting requires a reverse proxy with **HTTPS/TLS termination** (`SESSION_COOKIE_SECURE=true`, same-origin `/api` routing), managed PostgreSQL backups, monitoring, and explicit manifest SHA-256 pins.
-- **AI Maintenance Assistant (Google Gemini SDK integrated, disabled by default):** The backend integrates Google's official `google-genai` Python SDK (`google-genai>=1.0,<3.0`, default `gemini-3.5-flash-lite` via `GEMINI_MODEL` and `GEMINI_API_KEY`) with bounded read-only function calling across all 9 allowlisted tools, tested with mocked SDK responses. **Live Gemini API verification has not yet been executed** because no `GEMINI_API_KEY` is configured in the local `.env`; it stays safely disabled (`ASSISTANT_ENABLED=false`, `ASSISTANT_PROVIDER=disabled`) until credentials are supplied.
+- **Free-tier demo deployment limitations:** Deployed demo uses Render Free (single worker, `15 min` idle sleep / `~50s` cold start, no hosted simulator worker), Neon Free PostgreSQL (`5 min` idle scale-to-zero), and Streamlit Community Cloud. For always-on self-hosted HTTPS with Google OAuth, use `compose.prod.yaml` and `deploy/Caddyfile`.
+- **AI Maintenance Assistant (Google Gemini SDK integrated, disabled in production):** The backend integrates Google's official `google-genai` Python SDK (`google-genai>=1.0,<3.0`, default `gemini-3.5-flash-lite` via `GEMINI_MODEL` and `GEMINI_API_KEY`) with bounded read-only function calling across all 9 allowlisted tools. **In deployed production (`render.yaml`), the assistant is disabled** (`ASSISTANT_ENABLED="false"`, `ASSISTANT_PROVIDER=disabled`) and is **not** active until explicitly configured with `GEMINI_API_KEY`. See [docs/assistant.md](docs/assistant.md) for local vs. production details.
 - **Google OAuth end-to-end flow unverified:** Backend PKCE/OIDC support and unit tests are implemented, but live Google OAuth sign-in has **not** been executed end-to-end.
 - **Browser reload clears Streamlit session:** Bearer tokens live strictly in per-tab server-side `st.session_state` (never in URLs, cookies, or `localStorage`), so reloading the browser redirects to Sign In.
 - **Single-worker in-memory stores:** Conversation history and sliding-window rate limiters live in process memory, clear on restart, and are **not** distributed across multiple workers/replicas (Redis or PostgreSQL backing required for horizontal scaling).

@@ -49,12 +49,13 @@ Confirm 100 machines, model metadata, and offline evaluation rows exist before d
 
 ## Step 3 — Package Frozen ML Artifacts (`~2.8 MB`)
 
-Because `.dockerignore` excludes `/artifacts` (and Git does not track binary models), create a compressed tar archive locally and host it in a **private GitHub Release** (or private object store) accessible via a read-only token:
+Because `.dockerignore` excludes `/artifacts` (and Git does not track binary models), build a reproducible compressed archive using [scripts/package_artifacts.py](../scripts/package_artifacts.py) and host it in a GitHub Release (or private object store):
 
-```bash
-tar -czf pdm-artifacts-fd001-v1.tar.gz artifacts/rul/rul-FD001-v1 artifacts/anomaly/anom-FD001-v1
-sha256sum pdm-artifacts-fd001-v1.tar.gz
+```powershell
+.\.venv\Scripts\python.exe scripts/package_artifacts.py
 ```
+
+The script verifies the frozen SHA-256 manifests, packages strictly the approved `rul-FD001-v1` and `anom-FD001-v1` files into `tmp/pdm-artifacts-fd001-v1.tar.gz`, and prints the archive SHA-256 digest.
 
 Record:
 - `ARTIFACTS_ARCHIVE_URL` — direct **HTTPS** download URL (no embedded credentials).
@@ -110,7 +111,7 @@ Remove-Item Env:BOOTSTRAP_ADMIN_PASSWORD, Env:BOOTSTRAP_ADMIN_EMAIL, Env:DATABAS
 
 1. Go to https://share.streamlit.io (no credit card required).
 2. Point to your GitHub repository `main` branch with Main file path: **`dashboard/app/Home.py`**.
-3. Ensure Streamlit installs `requirements-dashboard.txt` (or add a matching dependency config without DB/ML/Gemini libraries).
+3. Dependencies are automatically installed from **`dashboard/app/requirements.txt`** (mirrors `requirements-dashboard.txt` with exact version constraints and zero DB/ML/Gemini libraries or relative `-r` includes).
 4. In **App Settings → Secrets** (TOML), add **only** non-sensitive dashboard settings:
 
    ```toml

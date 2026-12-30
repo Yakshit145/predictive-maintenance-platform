@@ -41,7 +41,7 @@ When `ASSISTANT_PROVIDER=gemini`, the adapter explicitly disables SDK automatic 
 9. `search_docs` — Allowlisted project Markdown reference docs (tagged as untrusted data).
 
 **Guardrails enforced in backend code (not prompts alone):**
-- Maximum **2 function-calling rounds** (`MAX_TOOL_CALL_ROUNDS`) and **6 total tool calls** (`MAX_EVIDENCE_ITEMS`) per turn.
+- Maximum **4 function-calling rounds** (`MAX_TOOL_CALL_ROUNDS`) and **6 total tool calls** (`MAX_EVIDENCE_ITEMS`) per turn.
 - Bounded HTTP retries (`HttpRetryOptions(attempts=2, http_status_codes=[502, 503, 504])`) and millisecond request timeouts (`HttpOptions(timeout=...)`). No retries on `401`/`403`/`429`.
 - Preserves Gemini 3.x `thought_signature` bytes across multi-turn function-calling rounds.
 - Unknown tools (`tool_not_allowed`), malformed JSON (`invalid_tool_arguments`), and Pydantic validation errors are rejected cleanly.
@@ -50,9 +50,10 @@ When `ASSISTANT_PROVIDER=gemini`, the adapter explicitly disables SDK automatic 
 - Direct answers with zero backend tool calls fail closed (`empty_evidence`); invented citation IDs fail closed (`unverified_citations`).
 - All SDK/network exceptions map cleanly with API-key redaction (`AIza...`, `Bearer ...`, configured secret): `provider_auth_error`, `provider_quota_exceeded`, `provider_rate_limited`, `provider_timeout`, `provider_connection_error`, `provider_bad_request`, `provider_blocked`, `provider_http_error`, `provider_missing_content`.
 
-## Verification Note
+## Verification & Production Status
 
-Automated tests (`tests/unit/test_gemini_integration.py`) verify the official `google-genai` SDK adapter, all 9 function declarations, thought-signature round-tripping, error mapping, bounded retries/tool rounds, RBAC, conversation isolation, and dashboard status badges using **mocked SDK responses** (zero paid API credits). Live requests to Google AI Studio require supplying a real `GEMINI_API_KEY` in `.env`.
+- **Automated tests (mocked SDK):** `tests/unit/test_gemini_integration.py` verifies the official `google-genai` SDK adapter, all 9 function declarations, thought-signature round-tripping, error mapping, bounded retries/tool rounds, RBAC, conversation isolation, and dashboard status badges using **mocked SDK responses** (zero paid API credits).
+- **Local testing vs. deployed production:** Gemini can be tested locally by setting `ASSISTANT_ENABLED=true`, `ASSISTANT_PROVIDER=gemini`, and `GEMINI_API_KEY` in your untracked local `.env`. **In the deployed Render production service (`render.yaml`), the assistant is disabled** (`ASSISTANT_ENABLED="false"`, `ASSISTANT_PROVIDER=disabled`), and live Gemini is **not** enabled there unless explicitly configured.
 
 ## Endpoints (`/api/v1/assistant`)
 
