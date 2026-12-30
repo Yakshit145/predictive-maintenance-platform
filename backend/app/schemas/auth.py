@@ -25,7 +25,7 @@ class UserDTO(BaseModel):
     id: int
     email: str
     display_name: str
-    role: Literal["user", "admin"]
+    role: Literal["user", "admin", "demo"]
     is_active: bool
     email_verified: bool
     created_at: datetime

@@ -72,9 +72,14 @@ def derive_owner_key(
     user_id: int | None,
     auth_enabled: bool,
     client_ip: str | None,
+    demo_session_id: str | None = None,
 ) -> str:
     """Derive isolated conversation owner key strictly on the server."""
-    if user_id is not None:
+    if demo_session_id:
+        safe_sid = demo_session_id.strip()[:64]
+        if safe_sid:
+            return f"demo:{safe_sid}"
+    if user_id is not None and user_id > 0:
         return f"user:{int(user_id)}"
     if not auth_enabled:
         safe_ip = (client_ip or "local").strip()[:64] or "local"

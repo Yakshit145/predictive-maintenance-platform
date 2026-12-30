@@ -14,11 +14,16 @@ import streamlit as st
 
 from dashboard.app.api_client import ApiClientError
 from dashboard.app.auth_state import (
+    AUTH_AUTO_DEMO_ERROR_KEY,
+    AUTH_SHOW_LOGIN_KEY,
     get_current_user,
     is_admin,
     is_authenticated,
+    is_demo,
     perform_logout,
+    request_login_screen,
     sync_client_auth_token,
+    try_start_public_demo_session,
     validate_active_session,
 )
 from dashboard.app.components.feedback import render_sidebar_brand
@@ -69,8 +74,16 @@ if auth_enabled:
             render_auth_screen(client)
             st.stop()
     else:
-        render_auth_screen(client)
-        st.stop()
+        if (
+            settings.dashboard_public_demo_mode
+            and not st.session_state.get(AUTH_SHOW_LOGIN_KEY)
+            and not st.session_state.get(AUTH_AUTO_DEMO_ERROR_KEY)
+            and try_start_public_demo_session(client)
+        ):
+            pass
+        else:
+            render_auth_screen(client)
+            st.stop()
 
 render_sidebar_brand()
 
@@ -166,15 +179,21 @@ with st.sidebar:
     if auth_enabled:
         user = get_current_user() or {}
         role_str = str(user.get("role") or "user").upper()
-        role_color = SEMANTIC["anomaly"] if role_str == "ADMIN" else SEMANTIC["info"]
+        if role_str == "ADMIN":
+            role_color = SEMANTIC["anomaly"]
+        elif role_str == "DEMO":
+            role_color = SEMANTIC["warning"]
+        else:
+            role_color = SEMANTIC["info"]
         st.markdown(
             f"**{user.get('display_name') or 'User'}**  \n"
             f"<span style='font-size:0.78rem;opacity:0.75'>{user.get('email') or ''}</span>",
             unsafe_allow_html=True,
         )
         render_status_badge(role_str, role_color, prefix="Role")
-        if st.button("Log Out", use_container_width=True, key="sidebar_logout_btn"):
-            ok, err_msg = perform_logout(client)
+        logout_label = "Sign In / Admin Login" if is_demo() else "Log Out"
+        if st.button(logout_label, use_container_width=True, key="sidebar_logout_btn"):
+            ok, err_msg = request_login_screen(client) if is_demo() else perform_logout(client)
             if ok:
                 st.rerun()
             elif err_msg:
@@ -214,6 +233,13 @@ with st.sidebar:
         clear_session_cache()
         st.rerun()
     st.caption("Software-only simulation · NASA C-MAPSS `FD001`")
+
+if auth_enabled and is_demo():
+    st.warning(
+        "**PUBLIC DEMO — READ ONLY:** You are browsing the live platform without logging in. "
+        "Alert actions, manual re-runs, simulation controls, and administration remain "
+        "protected by FastAPI."
+    )
 
 st.session_state["_shell_active"] = True
 try:

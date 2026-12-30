@@ -257,6 +257,7 @@ def test_user_and_admin_navigation_and_unauthenticated_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DASHBOARD_AUTH_ENABLED", "true")
+    monkeypatch.setenv("DASHBOARD_PUBLIC_DEMO_MODE", "false")
     get_dashboard_settings.cache_clear()
     try:
         # Unauthenticated user hits login screen; zero assistant API calls

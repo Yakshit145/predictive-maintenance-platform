@@ -20,6 +20,8 @@ AUTH_USER_KEY = "pdm_auth_user"
 AUTH_NOTICE_KEY = "pdm_auth_notice"
 AUTH_VIEW_KEY = "pdm_auth_view"
 AUTH_OAUTH_CACHE_KEY = "_pdm_google_oauth_status"
+AUTH_SHOW_LOGIN_KEY = "pdm_show_login_screen"
+AUTH_AUTO_DEMO_ERROR_KEY = "pdm_auto_demo_error"
 
 
 def get_auth_token() -> str | None:
@@ -43,6 +45,10 @@ def get_user_role() -> str:
 
 def is_admin() -> bool:
     return is_authenticated() and get_user_role() == "admin"
+
+
+def is_demo() -> bool:
+    return is_authenticated() and get_user_role() == "demo"
 
 
 def sync_client_auth_token(client: DashboardApiClient) -> None:
@@ -69,6 +75,8 @@ def store_authenticated_session(client: DashboardApiClient, auth_response: dict[
         "email_verified": user.get("email_verified"),
     }
     st.session_state.pop(AUTH_NOTICE_KEY, None)
+    st.session_state.pop(AUTH_SHOW_LOGIN_KEY, None)
+    st.session_state.pop(AUTH_AUTO_DEMO_ERROR_KEY, None)
     client.set_auth_token(token)
 
 
@@ -103,6 +111,9 @@ def validate_active_session(client: DashboardApiClient) -> bool:
                 else "Your session has expired or was revoked. Please sign in again."
             )
             clear_authenticated_session(client, notice=msg)
+            # Keep user on the Sign-In screen so expired admin/user sessions are never
+            # silently replaced with a read-only demo session.
+            st.session_state[AUTH_SHOW_LOGIN_KEY] = True
             return False
         # Do NOT forcibly log users out on transient backend blips; surface error cleanly.
         raise
@@ -137,7 +148,52 @@ def perform_logout(client: DashboardApiClient) -> tuple[bool, str | None]:
         return False, f"Logout failed ({err.code}): {err.message}"
 
     clear_authenticated_session(client, notice="You have been signed out securely.")
+    st.session_state[AUTH_SHOW_LOGIN_KEY] = True
     return True, None
+
+
+def request_login_screen(client: DashboardApiClient) -> tuple[bool, str | None]:
+    """End any active session (e.g., public demo) and display the Sign-In / Admin Login screen."""
+    if is_authenticated():
+        ok, err_msg = perform_logout(client)
+        if not ok:
+            return False, err_msg
+    st.session_state[AUTH_SHOW_LOGIN_KEY] = True
+    st.session_state.pop(AUTH_AUTO_DEMO_ERROR_KEY, None)
+    return True, None
+
+
+def try_start_public_demo_session(client: DashboardApiClient) -> bool:
+    """Auto-start a backend-enforced read-only demo session for public portfolio visitors.
+
+    Falls back gracefully (without retry loops) to the Sign-In screen if the backend is
+    unreachable, waking up, rate-limited, or has demo mode disabled.
+    """
+    if is_authenticated():
+        return True
+    if st.session_state.get(AUTH_SHOW_LOGIN_KEY) or st.session_state.get(AUTH_AUTO_DEMO_ERROR_KEY):
+        return False
+    try:
+        resp = client.login_demo()
+        store_authenticated_session(client, resp)
+        return True
+    except ApiClientError as err:
+        if err.is_connection_error:
+            msg = (
+                f"Cannot reach FastAPI backend at `{client.base_url}`. "
+                "The service may be waking up — click Explore Demo or sign in below."
+            )
+        elif err.status_code == 429:
+            msg = "Too many demo sessions requested. Please wait a few minutes and try again."
+        elif err.status_code == 403 and err.code == "demo_disabled":
+            msg = "Public read-only demo mode is disabled on this backend. Please sign in."
+        elif err.status_code == 503:
+            msg = "Public demo mode is not configured on this backend. Please sign in."
+        else:
+            msg = f"Could not start public read-only demo ({err.code}). Please sign in."
+        st.session_state[AUTH_AUTO_DEMO_ERROR_KEY] = msg
+        st.session_state[AUTH_SHOW_LOGIN_KEY] = True
+        return False
 
 
 def handle_protected_api_error(client: DashboardApiClient, err: ApiClientError) -> bool:
@@ -176,5 +232,12 @@ def enforce_standalone_page_auth(client: DashboardApiClient) -> bool:
             return False
         if session_ok:
             return True
+    if (
+        get_dashboard_settings().dashboard_public_demo_mode
+        and not st.session_state.get(AUTH_SHOW_LOGIN_KEY)
+        and not st.session_state.get(AUTH_AUTO_DEMO_ERROR_KEY)
+        and try_start_public_demo_session(client)
+    ):
+        return True
     render_auth_screen(client)
     return False

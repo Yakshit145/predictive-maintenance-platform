@@ -11,11 +11,17 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.errors import ConfigurationError, ForbiddenError, UnauthorizedError
-from backend.app.core.security import constant_time_hash_equals
+from backend.app.core.security import DEMO_TOKEN_PREFIX, constant_time_hash_equals
 from backend.app.db.models import User, UserSession
 from backend.app.db.session import get_db
 from backend.app.services.audit_service import record_audit_event
-from backend.app.services.auth_service import resolve_session_user
+from backend.app.services.auth_service import (
+    DemoPrincipal,
+    DemoSession,
+    is_demo_user,
+    resolve_demo_session,
+    resolve_session_user,
+)
 
 logger = logging.getLogger(__name__)
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -193,7 +199,7 @@ def _authenticate_session(
     request: Request,
     db: Session,
     settings: Settings,
-) -> tuple[User, UserSession]:
+) -> tuple[User | DemoPrincipal, UserSession | DemoSession]:
     token, source = extract_session_token_with_source(request, settings)
     if not token:
         _record_denied(
@@ -203,17 +209,39 @@ def _authenticate_session(
             reason="authentication_required",
         )
         raise UnauthorizedError("Authentication required.", code="authentication_required")
+    if token.startswith(DEMO_TOKEN_PREFIX):
+        user, sess = resolve_demo_session(token, settings)
+        if source == "cookie":
+            _enforce_cookie_csrf(request, db, settings, actor_user_id=None)
+        return user, sess
     user, sess = resolve_session_user(db, token)
     if source == "cookie":
         _enforce_cookie_csrf(request, db, settings, actor_user_id=user.id)
     return user, sess
 
 
+def _reject_demo_write(
+    db: Session,
+    request: Request,
+) -> None:
+    _record_denied(
+        db,
+        request,
+        action="auth.permission_denied",
+        reason="demo_read_only",
+        actor_user_id=None,
+    )
+    raise ForbiddenError(
+        "Read-only demo sessions cannot modify data or perform this action.",
+        code="demo_read_only",
+    )
+
+
 def require_authenticated_user(
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-) -> tuple[User, UserSession]:
-    """Always require a valid active user session (even when AUTH_ENABLED=false)."""
+) -> tuple[User | DemoPrincipal, UserSession | DemoSession]:
+    """Always require a valid active user or demo session (even when AUTH_ENABLED=false)."""
     if request.headers.get("X-Simulator-API-Key"):
         _record_denied(
             db,
@@ -232,27 +260,29 @@ def require_authenticated_user(
 def require_admin_always(
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-    current: tuple[User, UserSession] = Depends(require_authenticated_user),  # noqa: B008
+    current: tuple[User | DemoPrincipal, UserSession | DemoSession] = Depends(  # noqa: B008
+        require_authenticated_user
+    ),
 ) -> User:
     """Always require an authenticated 'admin' user (for /api/v1/admin/*)."""
     user, _sess = current
-    if user.role != "admin":
+    if is_demo_user(user) or user.role != "admin":
         _record_denied(
             db,
             request,
             action="auth.permission_denied",
             reason="admin_role_required",
-            actor_user_id=user.id,
+            actor_user_id=None if is_demo_user(user) else user.id,
         )
         raise ForbiddenError("Administrator privileges required.", code="admin_required")
-    return user
+    return user  # type: ignore[return-value]
 
 
 def require_user_access(
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-) -> User | None:
-    """Require authenticated 'user' or 'admin' when AUTH_ENABLED=true."""
+) -> User | DemoPrincipal | None:
+    """Require authenticated user/admin (or read-only demo on GET only) when AUTH_ENABLED=true."""
     settings = get_runtime_settings(request)
     if not settings.auth_enabled:
         return None
@@ -268,7 +298,57 @@ def require_user_access(
             code="simulator_forbidden",
         )
     user, _sess = _authenticate_session(request, db, settings)
+    # Default-deny: demo sessions may only execute GET requests unless explicitly opted in.
+    if is_demo_user(user) and request.method.upper() != "GET":
+        _reject_demo_write(db, request)
     return user
+
+
+def require_write_user_access(
+    request: Request,
+    db: Session = Depends(get_db),  # noqa: B008
+) -> User | None:
+    """Require authenticated 'user' or 'admin' (strictly blocks read-only 'demo')."""
+    settings = get_runtime_settings(request)
+    if not settings.auth_enabled:
+        return None
+    if request.headers.get("X-Simulator-API-Key"):
+        _record_denied(
+            db,
+            request,
+            action="auth.permission_denied",
+            reason="simulator_key_not_allowed_for_user_route",
+        )
+        raise ForbiddenError(
+            "Simulator credentials cannot access user endpoints.",
+            code="simulator_forbidden",
+        )
+    user, _sess = _authenticate_session(request, db, settings)
+    if is_demo_user(user):
+        _reject_demo_write(db, request)
+    return user  # type: ignore[return-value]
+
+
+def require_demo_read_or_user_access(
+    request: Request,
+    db: Session = Depends(get_db),  # noqa: B008
+) -> tuple[User | DemoPrincipal | None, UserSession | DemoSession | None]:
+    """Allow user, admin, or read-only demo on explicitly safe non-DB-mutating POST routes."""
+    settings = get_runtime_settings(request)
+    if not settings.auth_enabled:
+        return None, None
+    if request.headers.get("X-Simulator-API-Key"):
+        _record_denied(
+            db,
+            request,
+            action="auth.permission_denied",
+            reason="simulator_key_not_allowed_for_user_route",
+        )
+        raise ForbiddenError(
+            "Simulator credentials cannot access user endpoints.",
+            code="simulator_forbidden",
+        )
+    return _authenticate_session(request, db, settings)
 
 
 def require_admin_access(
@@ -291,16 +371,16 @@ def require_admin_access(
             code="simulator_forbidden",
         )
     user, _sess = _authenticate_session(request, db, settings)
-    if user.role != "admin":
+    if is_demo_user(user) or user.role != "admin":
         _record_denied(
             db,
             request,
             action="auth.permission_denied",
             reason="admin_role_required",
-            actor_user_id=user.id,
+            actor_user_id=None if is_demo_user(user) else user.id,
         )
         raise ForbiddenError("Administrator privileges required.", code="admin_required")
-    return user
+    return user  # type: ignore[return-value]
 
 
 def require_simulator_access(

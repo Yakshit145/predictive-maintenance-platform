@@ -416,6 +416,10 @@ class DashboardApiClient:
             json_body={"email": email, "password": password},
         )
 
+    def login_demo(self) -> dict[str, Any]:
+        """Start an ephemeral read-only demo session enforced strictly by FastAPI."""
+        return self._request("POST", "/api/v1/auth/demo")
+
     def logout(self) -> dict[str, Any]:
         return self._request("POST", "/api/v1/auth/logout")
 

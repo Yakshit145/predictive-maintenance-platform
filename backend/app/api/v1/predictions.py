@@ -7,11 +7,23 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from backend.app.api.deps import get_runtime_settings, require_user_access
+from backend.app.api.deps import (
+    get_client_ip,
+    get_runtime_settings,
+    get_user_agent,
+    require_demo_read_or_user_access,
+    require_user_access,
+    require_write_user_access,
+)
 from backend.app.api.v1.mappers import to_alert_dto, to_anomaly_dto, to_prediction_dto
 from backend.app.core.config import Settings
+from backend.app.core.errors import TooManyRequestsError
+from backend.app.core.security import demo_what_if_rate_limiter
+from backend.app.db.models import User, UserSession
 from backend.app.db.session import get_db
 from backend.app.schemas import ManualPredictRequest, WhatIfPredictRequest
+from backend.app.services.audit_service import record_audit_event
+from backend.app.services.auth_service import DemoPrincipal, DemoSession, is_demo_user
 from backend.app.services.ingestion_service import (
     manual_rerun_prediction,
     run_what_if_prediction,
@@ -19,10 +31,13 @@ from backend.app.services.ingestion_service import (
 from backend.app.services.model_loader import ModelManager
 from backend.app.services.query_service import list_predictions_for_machine
 
-router = APIRouter(tags=["predictions"], dependencies=[Depends(require_user_access)])
+router = APIRouter(tags=["predictions"])
 
 
-@router.get("/machines/{machine_code}/predictions")
+@router.get(
+    "/machines/{machine_code}/predictions",
+    dependencies=[Depends(require_user_access)],
+)
 def get_machine_predictions(
     machine_code: str,
     session_id: str | None = None,
@@ -43,7 +58,10 @@ def get_machine_predictions(
     }
 
 
-@router.post("/machines/{machine_code}/predict")
+@router.post(
+    "/machines/{machine_code}/predict",
+    dependencies=[Depends(require_write_user_access)],
+)
 def post_manual_predict(
     machine_code: str,
     request: Request,
@@ -82,7 +100,45 @@ def post_what_if_predict(
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
     settings: Settings = Depends(get_runtime_settings),  # noqa: B008
+    current: tuple[User | DemoPrincipal | None, UserSession | DemoSession | None] = Depends(  # noqa: B008
+        require_demo_read_or_user_access
+    ),
 ) -> dict[str, Any]:
+    user, auth_sess = current
+    if is_demo_user(user):
+        demo_limit = settings.demo_what_if_rate_limit_per_min
+        demo_sid = auth_sess.id if auth_sess is not None else "unknown"
+        client_ip = get_client_ip(request)
+        sid_allowed = demo_what_if_rate_limiter.check_and_record(
+            f"demo_what_if_sid:{demo_sid}",
+            max_attempts=demo_limit,
+            window_s=60,
+        )
+        ip_allowed = sid_allowed and demo_what_if_rate_limiter.check_and_record(
+            f"demo_what_if_ip:{client_ip or 'unknown'}",
+            max_attempts=demo_limit,
+            window_s=60,
+        )
+        if not sid_allowed or not ip_allowed:
+            record_audit_event(
+                db,
+                action="predictions.what_if_rate_limited",
+                outcome="denied",
+                actor_user_id=None,
+                target_type="prediction",
+                ip_address=client_ip,
+                user_agent=get_user_agent(request),
+                metadata={
+                    "limit_per_min": demo_limit,
+                    "scope": "session" if not sid_allowed else "ip",
+                },
+                commit=True,
+            )
+            raise TooManyRequestsError(
+                "Demo what-if rate limit exceeded. Please wait before submitting another request.",
+                code="demo_what_if_rate_limited",
+            )
+
     manager: ModelManager = request.app.state.model_manager
     outcome = run_what_if_prediction(
         db=db,

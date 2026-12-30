@@ -5,12 +5,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import threading
 import time
 from collections import deque
 from typing import Any
+from uuid import UUID, uuid4
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
@@ -253,3 +255,120 @@ class SlidingWindowRateLimiter:
 
 login_rate_limiter = SlidingWindowRateLimiter()
 assistant_rate_limiter = SlidingWindowRateLimiter()
+demo_login_rate_limiter = SlidingWindowRateLimiter()
+demo_what_if_rate_limiter = SlidingWindowRateLimiter()
+demo_reset_rate_limiter = SlidingWindowRateLimiter()
+
+DEMO_TOKEN_PREFIX = "demo."
+_DEMO_SIGN_DOMAIN = b"pdm-demo-session-v1:"
+_DEMO_REVOKED_LOCK = threading.Lock()
+_DEMO_REVOKED_SIDS: dict[str, float] = {}
+_DEMO_REVOKED_MAX = 10_000
+
+
+def _derive_demo_signing_key(secret_material: str) -> bytes:
+    """Derive domain-separated HMAC-SHA256 signing key for read-only demo sessions."""
+    if not secret_material or len(secret_material) < 32:
+        raise ValueError("Demo signing secret must be at least 32 characters.")
+    return hashlib.sha256(_DEMO_SIGN_DOMAIN + secret_material.encode("utf-8")).digest()
+
+
+def _prune_revoked_demo_locked(now: float) -> None:
+    for sid in [k for k, exp_ts in _DEMO_REVOKED_SIDS.items() if exp_ts <= now]:
+        _DEMO_REVOKED_SIDS.pop(sid, None)
+
+
+def revoke_demo_sid(sid: str, expires_at_ts: float) -> None:
+    """Record a revoked demo session ID in bounded memory until its token expires."""
+    now = time.time()
+    with _DEMO_REVOKED_LOCK:
+        _prune_revoked_demo_locked(now)
+        if expires_at_ts <= now:
+            return
+        if len(_DEMO_REVOKED_SIDS) >= _DEMO_REVOKED_MAX:
+            oldest_sid = min(_DEMO_REVOKED_SIDS, key=lambda k: _DEMO_REVOKED_SIDS[k])
+            _DEMO_REVOKED_SIDS.pop(oldest_sid, None)
+        _DEMO_REVOKED_SIDS[sid] = float(expires_at_ts)
+
+
+def is_demo_sid_revoked(sid: str) -> bool:
+    """Check whether a demo session ID has been explicitly revoked."""
+    now = time.time()
+    with _DEMO_REVOKED_LOCK:
+        exp_ts = _DEMO_REVOKED_SIDS.get(sid)
+        if exp_ts is None:
+            return False
+        if exp_ts <= now:
+            _DEMO_REVOKED_SIDS.pop(sid, None)
+            return False
+        return True
+
+
+def reset_revoked_demo_sids() -> None:
+    """Clear revoked demo SIDs (for test isolation)."""
+    with _DEMO_REVOKED_LOCK:
+        _DEMO_REVOKED_SIDS.clear()
+
+
+def create_demo_token(secret_material: str, *, ttl_minutes: int) -> tuple[str, str, int, int]:
+    """Create HMAC-SHA256-signed read-only demo token returning (token, sid, iat, exp)."""
+    signing_key = _derive_demo_signing_key(secret_material)
+    sid = str(uuid4())
+    iat = int(time.time())
+    exp = iat + max(60, int(ttl_minutes) * 60)
+    payload_bytes = json.dumps(
+        {"sid": sid, "role": "demo", "iat": iat, "exp": exp},
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    payload_b64 = base64.urlsafe_b64encode(payload_bytes).rstrip(b"=").decode("ascii")
+    sig_bytes = hmac.new(signing_key, payload_b64.encode("ascii"), hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig_bytes).rstrip(b"=").decode("ascii")
+    return f"{DEMO_TOKEN_PREFIX}{payload_b64}.{sig_b64}", sid, iat, exp
+
+
+def verify_demo_token(raw_token: str, secret_material: str) -> tuple[str, int, int] | None:
+    """Verify demo token signature and structure returning (sid, iat, exp) or None."""
+    if not raw_token or not raw_token.startswith(DEMO_TOKEN_PREFIX):
+        return None
+    parts = raw_token.split(".")
+    if len(parts) != 3:
+        return None
+    _prefix, payload_b64, sig_b64 = parts
+    if not payload_b64 or not sig_b64:
+        return None
+    try:
+        signing_key = _derive_demo_signing_key(secret_material)
+    except ValueError:
+        return None
+    expected_sig = hmac.new(signing_key, payload_b64.encode("ascii"), hashlib.sha256).digest()
+    expected_b64 = base64.urlsafe_b64encode(expected_sig).rstrip(b"=").decode("ascii")
+    if not hmac.compare_digest(sig_b64, expected_b64):
+        return None
+    try:
+        pad = "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64 + pad).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    sid = payload.get("sid")
+    iat = payload.get("iat")
+    exp = payload.get("exp")
+    if (
+        not isinstance(sid, str)
+        or not sid
+        or payload.get("role") != "demo"
+        or not isinstance(iat, int)
+        or isinstance(iat, bool)
+        or not isinstance(exp, int)
+        or isinstance(exp, bool)
+    ):
+        return None
+    try:
+        parsed_sid = UUID(sid)
+    except ValueError:
+        return None
+    if str(parsed_sid) != sid:
+        return None
+    return sid, iat, exp

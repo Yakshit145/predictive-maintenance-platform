@@ -135,6 +135,15 @@ class Settings(BaseSettings):
     login_rate_limit_attempts: int = Field(default=10, ge=1, le=200)
     login_rate_limit_window_s: int = Field(default=300, ge=10, le=3600)
 
+    # Recruiter-friendly read-only Demo Mode (zero DB migration, HMAC-signed ephemeral token)
+    demo_enabled: bool = True
+    demo_session_ttl_minutes: int = Field(default=30, ge=5, le=240)
+    demo_login_rate_limit_attempts: int = Field(default=15, ge=1, le=200)
+    demo_login_rate_limit_window_s: int = Field(default=300, ge=10, le=3600)
+    demo_assistant_rate_limit_per_min: int = Field(default=5, ge=1, le=60)
+    demo_what_if_rate_limit_per_min: int = Field(default=10, ge=1, le=120)
+    demo_reset_rate_limit_per_min: int = Field(default=10, ge=1, le=120)
+
     # Google OAuth (OIDC Authorization Code + PKCE; optional in dev)
     google_client_id: str | None = None
     google_client_secret: str | None = None

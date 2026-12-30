@@ -8,12 +8,14 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.app.api.deps import (
+    _record_denied,
     get_client_ip,
     get_runtime_settings,
     get_user_agent,
     require_authenticated_user,
 )
 from backend.app.core.config import Settings
+from backend.app.core.errors import ForbiddenError
 from backend.app.db.models import User, UserSession
 from backend.app.db.session import get_db
 from backend.app.schemas.auth import (
@@ -25,9 +27,14 @@ from backend.app.schemas.auth import (
     UserSessionDTO,
 )
 from backend.app.services.auth_service import (
+    DemoPrincipal,
+    DemoSession,
     authenticate_user,
+    create_demo_session,
+    is_demo_user,
     list_user_sessions,
     register_user,
+    revoke_demo_session,
     revoke_session,
 )
 from backend.app.services.oauth_service import handle_google_callback, start_google_oauth
@@ -35,11 +42,13 @@ from backend.app.services.oauth_service import handle_google_callback, start_goo
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _set_session_cookie(response: Response, raw_token: str, settings: Settings) -> None:
+def _set_session_cookie(
+    response: Response, raw_token: str, settings: Settings, *, max_age_s: int | None = None
+) -> None:
     response.set_cookie(
         key=settings.session_cookie_name,
         value=raw_token,
-        max_age=settings.session_ttl_hours * 3600,
+        max_age=max_age_s if max_age_s is not None else settings.session_ttl_hours * 3600,
         httponly=True,
         secure=settings.effective_cookie_secure,
         samesite=settings.session_cookie_samesite,
@@ -110,30 +119,69 @@ def post_login(
     )
 
 
+@router.post("/demo", response_model=AuthSessionResponse)
+def post_demo_login(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),  # noqa: B008
+) -> AuthSessionResponse:
+    """Issue a short-lived, read-only, HMAC-signed demo session (zero DB user created)."""
+    settings = get_runtime_settings(request)
+    principal, sess, raw_token = create_demo_session(
+        db,
+        settings=settings,
+        ip_address=get_client_ip(request),
+        user_agent=get_user_agent(request),
+    )
+    _set_session_cookie(
+        response,
+        raw_token,
+        settings,
+        max_age_s=settings.demo_session_ttl_minutes * 60,
+    )
+    return AuthSessionResponse(
+        user=UserDTO.model_validate(principal),
+        session=UserSessionDTO.model_validate(sess),
+        session_token=raw_token,
+    )
+
+
 @router.post("/logout")
 def post_logout(
     request: Request,
     response: Response,
     db: Session = Depends(get_db),  # noqa: B008
-    current: tuple[User, UserSession] = Depends(require_authenticated_user),  # noqa: B008
+    current: tuple[User | DemoPrincipal, UserSession | DemoSession] = Depends(  # noqa: B008
+        require_authenticated_user
+    ),
 ) -> dict[str, Any]:
     settings = get_runtime_settings(request)
     user, sess = current
-    revoke_session(
-        db,
-        session_id=sess.id,
-        actor=user,
-        action="auth.logout",
-        ip_address=get_client_ip(request),
-        user_agent=get_user_agent(request),
-    )
+    if is_demo_user(user) and isinstance(sess, DemoSession):
+        revoke_demo_session(
+            db,
+            sess=sess,
+            ip_address=get_client_ip(request),
+            user_agent=get_user_agent(request),
+        )
+    else:
+        revoke_session(
+            db,
+            session_id=sess.id,
+            actor=user,  # type: ignore[arg-type]
+            action="auth.logout",
+            ip_address=get_client_ip(request),
+            user_agent=get_user_agent(request),
+        )
     _clear_session_cookie(response, settings)
     return {"status": "logged_out", "session_id": sess.id}
 
 
 @router.get("/me", response_model=UserDTO)
 def get_me(
-    current: tuple[User, UserSession] = Depends(require_authenticated_user),  # noqa: B008
+    current: tuple[User | DemoPrincipal, UserSession | DemoSession] = Depends(  # noqa: B008
+        require_authenticated_user
+    ),
 ) -> UserDTO:
     user, _sess = current
     return UserDTO.model_validate(user)
@@ -141,10 +189,22 @@ def get_me(
 
 @router.get("/sessions")
 def get_my_sessions(
+    request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-    current: tuple[User, UserSession] = Depends(require_authenticated_user),  # noqa: B008
+    current: tuple[User | DemoPrincipal, UserSession | DemoSession] = Depends(  # noqa: B008
+        require_authenticated_user
+    ),
 ) -> dict[str, Any]:
     user, active_sess = current
+    if is_demo_user(user):
+        _record_denied(
+            db,
+            request,
+            action="auth.permission_denied",
+            reason="demo_read_only",
+            actor_user_id=None,
+        )
+        raise ForbiddenError("Demo sessions do not manage account sessions.", code="demo_read_only")
     rows = list_user_sessions(db, user.id)
     return {
         "current_session_id": active_sess.id,
@@ -157,13 +217,24 @@ def post_revoke_my_session(
     session_id: str,
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-    current: tuple[User, UserSession] = Depends(require_authenticated_user),  # noqa: B008
+    current: tuple[User | DemoPrincipal, UserSession | DemoSession] = Depends(  # noqa: B008
+        require_authenticated_user
+    ),
 ) -> dict[str, Any]:
     user, _active = current
+    if is_demo_user(user):
+        _record_denied(
+            db,
+            request,
+            action="auth.permission_denied",
+            reason="demo_read_only",
+            actor_user_id=None,
+        )
+        raise ForbiddenError("Demo sessions cannot revoke account sessions.", code="demo_read_only")
     sess = revoke_session(
         db,
         session_id=session_id,
-        actor=user,
+        actor=user,  # type: ignore[arg-type]
         ip_address=get_client_ip(request),
         user_agent=get_user_agent(request),
     )

@@ -31,6 +31,10 @@ class DashboardSettings(BaseSettings):
     dashboard_series_limit: int = Field(default=1000, ge=100, le=1000)
     # Matches backend AUTH_ENABLED. Default True (safe); set false explicitly for unauth dev.
     dashboard_auth_enabled: bool = True
+    # When True (default), unauthenticated visitors automatically receive a backend-enforced
+    # read-only demo session so recruiters land directly on Fleet Overview without logging in.
+    # Admin/operator login remains available via the sidebar "Sign In / Admin Login" button.
+    dashboard_public_demo_mode: bool = True
 
     @field_validator("backend_api_url")
     @classmethod
@@ -46,6 +50,7 @@ _SECRET_KEYS = (
     "DASHBOARD_FLEET_LIMIT",
     "DASHBOARD_SERIES_LIMIT",
     "DASHBOARD_AUTH_ENABLED",
+    "DASHBOARD_PUBLIC_DEMO_MODE",
 )
 
 

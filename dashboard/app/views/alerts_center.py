@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from dashboard.app.api_client import ApiClientError
-from dashboard.app.auth_state import is_admin
+from dashboard.app.auth_state import is_admin, is_demo
 from dashboard.app.components.feedback import (
     render_api_error,
     render_empty_state,
@@ -91,7 +91,9 @@ def _render_alert_card(
             ):
                 navigate_to_machine(m_code, session_id=alert.get("session_id"))
 
-            if not alert.get("is_acknowledged"):
+            if is_demo():
+                st.caption("Read-only demo mode — acknowledgement disabled.")
+            elif not alert.get("is_acknowledged"):
                 note = st.text_input(
                     "Ack note (optional)",
                     key=f"{key_prefix}_ack_note_{aid}",

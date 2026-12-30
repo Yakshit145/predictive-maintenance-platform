@@ -14,6 +14,7 @@ from backend.app.api.deps import (
     get_user_agent,
     require_admin_access,
     require_user_access,
+    require_write_user_access,
 )
 from backend.app.api.v1.mappers import to_alert_dto
 from backend.app.core.config import Settings
@@ -101,7 +102,7 @@ def post_acknowledge_alert(
     request: Request,
     payload: AcknowledgeAlertRequest | None = None,
     db: Session = Depends(get_db),  # noqa: B008
-    actor: User | None = Depends(require_user_access),  # noqa: B008
+    actor: User | None = Depends(require_write_user_access),  # noqa: B008
 ) -> dict[str, Any]:
     req = payload or AcknowledgeAlertRequest()
     alert = acknowledge_alert(db, alert_id=alert_id, note=req.note)

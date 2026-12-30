@@ -6,6 +6,7 @@ import streamlit as st
 
 from dashboard.app.api_client import ApiClientError, DashboardApiClient
 from dashboard.app.auth_state import (
+    AUTH_AUTO_DEMO_ERROR_KEY,
     AUTH_NOTICE_KEY,
     AUTH_OAUTH_CACHE_KEY,
     AUTH_VIEW_KEY,
@@ -92,6 +93,9 @@ def render_auth_screen(client: DashboardApiClient) -> None:
         notice = st.session_state.pop(AUTH_NOTICE_KEY, None)
         if notice:
             st.info(str(notice))
+        auto_demo_err = st.session_state.pop(AUTH_AUTO_DEMO_ERROR_KEY, None)
+        if auto_demo_err:
+            st.warning(str(auto_demo_err))
 
         active_view = str(st.session_state.get(AUTH_VIEW_KEY, "login"))
         tab_login, tab_register = ["Sign In", "Create Account"]
@@ -120,6 +124,20 @@ def render_auth_screen(client: DashboardApiClient) -> None:
                 _render_login_form(client)
 
             st.divider()
+            st.markdown("#### Quick Recruiter Preview")
+            st.caption(
+                "Explore the live fleet, predictions, anomalies, alerts, analytics, and "
+                "read-only AI assistant without creating an account. Mutations & admin tools "
+                "are blocked by FastAPI."
+            )
+            if st.button(
+                "Explore Demo (Read-Only)",
+                use_container_width=True,
+                key="auth_explore_demo_btn",
+            ):
+                _start_demo_session(client)
+
+            st.divider()
             google_ok, google_url, google_note = _probe_google_oauth(client)
             if google_ok and google_url:
                 st.link_button(
@@ -141,6 +159,30 @@ def render_auth_screen(client: DashboardApiClient) -> None:
             "Authentication is enforced strictly by FastAPI. Session tokens live only in "
             "server-side memory and are never placed in URLs or browser storage."
         )
+
+
+def _start_demo_session(client: DashboardApiClient) -> None:
+    """Create a backend-enforced read-only demo session (never trusts frontend roles)."""
+    try:
+        with st.spinner("Starting read-only demo session..."):
+            resp = client.login_demo()
+        store_authenticated_session(client, resp)
+    except ApiClientError as err:
+        if err.is_connection_error:
+            st.error(
+                f"Cannot reach FastAPI backend at `{client.base_url}`. "
+                "Verify the backend is running."
+            )
+        elif err.status_code == 429:
+            st.warning("Too many demo session requests. Please wait a few minutes and try again.")
+        elif err.status_code == 403 and err.code == "demo_disabled":
+            st.info("Demo mode is currently disabled on this deployment.")
+        elif err.status_code == 503:
+            st.error("Demo mode is not configured on this backend.")
+        else:
+            st.error(f"Could not start demo session ({err.code}): {err.message}")
+        return
+    st.rerun()
 
 
 def _render_login_form(client: DashboardApiClient) -> None:

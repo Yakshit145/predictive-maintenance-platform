@@ -18,6 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture(autouse=True)
 def _enable_dashboard_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DASHBOARD_AUTH_ENABLED", "true")
+    monkeypatch.setenv("DASHBOARD_PUBLIC_DEMO_MODE", "false")
     get_dashboard_settings.cache_clear()
     yield
     get_dashboard_settings.cache_clear()

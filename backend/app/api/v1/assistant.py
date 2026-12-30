@@ -16,6 +16,7 @@ from backend.app.api.deps import (
     get_client_ip,
     get_runtime_settings,
     get_user_agent,
+    require_demo_read_or_user_access,
     require_user_access,
 )
 from backend.app.core.errors import (
@@ -24,8 +25,8 @@ from backend.app.core.errors import (
     DomainValidationError,
     TooManyRequestsError,
 )
-from backend.app.core.security import assistant_rate_limiter
-from backend.app.db.models import User
+from backend.app.core.security import assistant_rate_limiter, demo_reset_rate_limiter
+from backend.app.db.models import User, UserSession
 from backend.app.db.session import get_db
 from backend.app.schemas.assistant import (
     AssistantChatRequest,
@@ -42,6 +43,7 @@ from backend.app.services.assistant.orchestrator import answer_question
 from backend.app.services.assistant.providers import build_provider_from_settings
 from backend.app.services.assistant.tools import ToolExecutionContext
 from backend.app.services.audit_service import record_audit_event
+from backend.app.services.auth_service import DemoPrincipal, DemoSession, is_demo_user
 from backend.app.services.model_loader import ModelManager
 from backend.app.services.query_service import get_machine_or_404, resolve_session_for_machine
 
@@ -148,25 +150,49 @@ def post_assistant_chat(
     payload: AssistantChatRequest,
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-    user: User | None = Depends(require_user_access),  # noqa: B008
+    current: tuple[User | DemoPrincipal | None, UserSession | DemoSession | None] = Depends(  # noqa: B008
+        require_demo_read_or_user_access
+    ),
 ) -> AssistantChatResponse:
     """Answer an authenticated, grounded read-only question with isolated conversation context."""
     settings = get_runtime_settings(request)
-    actor_user_id = user.id if user is not None else None
+    user, auth_sess = current
+    demo_mode = is_demo_user(user)
+    actor_user_id = None if (user is None or demo_mode) else user.id
+    demo_sid = auth_sess.id if (demo_mode and auth_sess is not None) else None
+    client_ip = get_client_ip(request)
     owner_key = derive_owner_key(
         user_id=actor_user_id,
         auth_enabled=settings.auth_enabled,
-        client_ip=get_client_ip(request),
+        client_ip=client_ip,
+        demo_session_id=demo_sid,
     )
 
-    # 1. Per-user rate limit BEFORE any database retrieval or LLM call.
-    _check_rate_limit(
-        db,
-        request,
-        owner_key=owner_key,
-        actor_user_id=actor_user_id,
-        limit_per_min=settings.assistant_rate_limit_per_min,
-    )
+    # 1. Per-user (or stricter per-IP + per-session demo) rate limit BEFORE DB or LLM calls.
+    if demo_mode:
+        demo_limit = settings.demo_assistant_rate_limit_per_min
+        _check_rate_limit(
+            db,
+            request,
+            owner_key=f"demo_ip:{client_ip or 'unknown'}",
+            actor_user_id=None,
+            limit_per_min=demo_limit,
+        )
+        _check_rate_limit(
+            db,
+            request,
+            owner_key=owner_key,
+            actor_user_id=None,
+            limit_per_min=demo_limit,
+        )
+    else:
+        _check_rate_limit(
+            db,
+            request,
+            owner_key=owner_key,
+            actor_user_id=actor_user_id,
+            limit_per_min=settings.assistant_rate_limit_per_min,
+        )
 
     # 2. Resolve caller's conversation ID without probing foreign/busy entries.
     # Only acquire busy guard on the caller's own existing ID (or newly minted UUID).
@@ -450,7 +476,9 @@ def post_reset_conversation(
     conversation_id: str,
     request: Request,
     db: Session = Depends(get_db),  # noqa: B008
-    user: User | None = Depends(require_user_access),  # noqa: B008
+    current: tuple[User | DemoPrincipal | None, UserSession | DemoSession | None] = Depends(  # noqa: B008
+        require_demo_read_or_user_access
+    ),
 ) -> ConversationResetResponse:
     """Clear strictly the caller's conversation (never reveals other users' entries)."""
     try:
@@ -459,18 +487,54 @@ def post_reset_conversation(
         raise DomainValidationError(str(exc), code="invalid_conversation_id") from exc
 
     settings = get_runtime_settings(request)
-    actor_user_id = user.id if user is not None else None
+    user, auth_sess = current
+    demo_mode = is_demo_user(user)
+    actor_user_id = None if (user is None or demo_mode) else user.id
+    demo_sid = auth_sess.id if (demo_mode and auth_sess is not None) else None
+    client_ip = get_client_ip(request)
+    conv_prefix = validated_id[:12]
+
+    if demo_mode:
+        demo_limit = settings.demo_reset_rate_limit_per_min
+        sid_allowed = demo_reset_rate_limiter.check_and_record(
+            f"demo_reset_sid:{demo_sid or 'unknown'}",
+            max_attempts=demo_limit,
+            window_s=60,
+        )
+        ip_allowed = sid_allowed and demo_reset_rate_limiter.check_and_record(
+            f"demo_reset_ip:{client_ip or 'unknown'}",
+            max_attempts=demo_limit,
+            window_s=60,
+        )
+        if not sid_allowed or not ip_allowed:
+            _safe_audit(
+                db,
+                request,
+                action="assistant.reset_rate_limited",
+                outcome="denied",
+                actor_user_id=None,
+                target_id=conv_prefix,
+                metadata={
+                    "limit_per_min": demo_limit,
+                    "scope": "session" if not sid_allowed else "ip",
+                },
+            )
+            raise TooManyRequestsError(
+                "Demo conversation reset rate limit exceeded. Please wait before retrying.",
+                code="demo_reset_rate_limited",
+            )
+
     owner_key = derive_owner_key(
         user_id=actor_user_id,
         auth_enabled=settings.auth_enabled,
-        client_ip=get_client_ip(request),
+        client_ip=client_ip,
+        demo_session_id=demo_sid,
     )
     cleared = conversation_store.reset_conversation(
         owner_key=owner_key,
         conversation_id=validated_id,
         ttl_s=settings.assistant_conversation_ttl_s,
     )
-    conv_prefix = validated_id[:12]
     _safe_audit(
         db,
         request,

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -11,19 +12,27 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import Settings
 from backend.app.core.errors import (
+    ConfigurationError,
     ConflictError,
     DomainValidationError,
+    ForbiddenError,
     NotFoundError,
     TooManyRequestsError,
     UnauthorizedError,
 )
 from backend.app.core.security import (
+    DEMO_TOKEN_PREFIX,
+    create_demo_token,
+    demo_login_rate_limiter,
     generate_opaque_token,
     hash_password,
+    is_demo_sid_revoked,
     login_rate_limiter,
     normalize_email,
+    revoke_demo_sid,
     sha256_hex,
     validate_password_strength,
+    verify_demo_token,
     verify_password,
 )
 from backend.app.db.base import ensure_utc, utc_now
@@ -31,6 +40,182 @@ from backend.app.db.models import User, UserSession
 from backend.app.services.audit_service import record_audit_event
 
 _GENERIC_LOGIN_ERROR = "Invalid email or password."
+
+
+@dataclass(frozen=True)
+class DemoPrincipal:
+    """Ephemeral read-only demo identity (never stored in users table; role hardcoded to 'demo')."""
+
+    id: int = 0
+    email: str = "demo@readonly.local"
+    display_name: str = "Demo Viewer"
+    role: str = "demo"
+    is_active: bool = True
+    email_verified: bool = False
+    created_at: datetime = datetime(2026, 1, 1, tzinfo=UTC)
+    updated_at: datetime = datetime(2026, 1, 1, tzinfo=UTC)
+    last_login_at: datetime | None = None
+    is_demo: bool = True
+
+
+@dataclass(frozen=True)
+class DemoSession:
+    """Ephemeral signed demo session descriptor matching UserSessionDTO fields."""
+
+    id: str
+    created_at: datetime
+    expires_at: datetime
+    last_seen_at: datetime
+    user_id: int = 0
+    revoked_at: datetime | None = None
+    user_agent: str | None = None
+    ip_address: str | None = None
+
+
+def is_demo_user(user: object | None) -> bool:
+    return user is not None and getattr(user, "role", None) == "demo"
+
+
+def create_demo_session(
+    db: Session,
+    *,
+    settings: Settings,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> tuple[DemoPrincipal, DemoSession, str]:
+    """Issue a short-lived HMAC-signed read-only demo session (zero DB migration)."""
+    if not settings.demo_enabled:
+        record_audit_event(
+            db,
+            action="auth.demo_login",
+            outcome="denied",
+            target_type="demo_session",
+            ip_address=ip_address,
+            user_agent=user_agent,
+            metadata={"reason": "demo_disabled"},
+            commit=True,
+        )
+        raise ForbiddenError("Demo mode is disabled on this deployment.", code="demo_disabled")
+
+    secret = settings.session_secret or ""
+    if len(secret) < 32:
+        raise ConfigurationError(
+            "Demo mode requires SESSION_SECRET (>=32 characters) to sign ephemeral tokens.",
+            code="demo_not_configured",
+        )
+
+    rate_key = f"demo_login:{ip_address or 'unknown'}"
+    if not demo_login_rate_limiter.check_and_record(
+        rate_key,
+        max_attempts=settings.demo_login_rate_limit_attempts,
+        window_s=settings.demo_login_rate_limit_window_s,
+    ):
+        record_audit_event(
+            db,
+            action="auth.demo_login",
+            outcome="denied",
+            target_type="demo_session",
+            ip_address=ip_address,
+            user_agent=user_agent,
+            metadata={"reason": "rate_limited"},
+            commit=True,
+        )
+        raise TooManyRequestsError(
+            "Too many demo session requests. Please wait a few minutes and try again.",
+            code="demo_rate_limited",
+        )
+
+    raw_token, sid, iat, exp = create_demo_token(
+        secret, ttl_minutes=settings.demo_session_ttl_minutes
+    )
+    created_dt = datetime.fromtimestamp(iat, tz=UTC)
+    expires_dt = datetime.fromtimestamp(exp, tz=UTC)
+    principal = DemoPrincipal(
+        created_at=created_dt,
+        updated_at=created_dt,
+        last_login_at=created_dt,
+    )
+    sess = DemoSession(
+        id=sid,
+        user_id=0,
+        created_at=created_dt,
+        expires_at=expires_dt,
+        last_seen_at=created_dt,
+        ip_address=ip_address[:64] if ip_address else None,
+        user_agent=user_agent[:512] if user_agent else None,
+    )
+    record_audit_event(
+        db,
+        action="auth.demo_login",
+        outcome="success",
+        actor_user_id=None,
+        target_type="demo_session",
+        target_id=sid,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        metadata={"role": "demo", "ttl_minutes": settings.demo_session_ttl_minutes},
+        commit=True,
+    )
+    return principal, sess, raw_token
+
+
+def resolve_demo_session(
+    raw_token: str,
+    settings: Settings,
+) -> tuple[DemoPrincipal, DemoSession]:
+    """Validate an HMAC-signed demo token (never trusts payload role beyond 'demo')."""
+    if not raw_token or not raw_token.startswith(DEMO_TOKEN_PREFIX):
+        raise UnauthorizedError("Invalid demo session token.", code="invalid_session")
+    if not settings.demo_enabled:
+        raise UnauthorizedError("Demo mode is disabled.", code="demo_disabled")
+    secret = settings.session_secret or ""
+    verified = verify_demo_token(raw_token, secret)
+    if verified is None:
+        raise UnauthorizedError("Invalid demo session token.", code="invalid_session")
+    sid, iat, exp = verified
+    if is_demo_sid_revoked(sid):
+        raise UnauthorizedError("Demo session has been revoked.", code="session_revoked")
+    now = utc_now()
+    expires_dt = datetime.fromtimestamp(exp, tz=UTC)
+    if expires_dt <= now:
+        raise UnauthorizedError("Demo session has expired.", code="session_expired")
+    created_dt = datetime.fromtimestamp(iat, tz=UTC)
+    principal = DemoPrincipal(
+        created_at=created_dt,
+        updated_at=created_dt,
+        last_login_at=created_dt,
+    )
+    sess = DemoSession(
+        id=sid,
+        user_id=0,
+        created_at=created_dt,
+        expires_at=expires_dt,
+        last_seen_at=now,
+    )
+    return principal, sess
+
+
+def revoke_demo_session(
+    db: Session,
+    *,
+    sess: DemoSession,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> None:
+    """Revoke an ephemeral demo session and record an audit event."""
+    revoke_demo_sid(sess.id, ensure_utc(sess.expires_at).timestamp())  # type: ignore[union-attr]
+    record_audit_event(
+        db,
+        action="auth.demo_logout",
+        outcome="success",
+        actor_user_id=None,
+        target_type="demo_session",
+        target_id=sess.id,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        metadata={"role": "demo"},
+        commit=True,
+    )
 
 
 def create_user_session(

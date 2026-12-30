@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from dashboard.app.api_client import ApiClientError
+from dashboard.app.auth_state import is_demo
 from dashboard.app.components.charts import (
     build_anomaly_score_chart,
     build_deviation_bar_chart,
@@ -509,28 +510,36 @@ def render() -> None:
                 "Persists a `manual_rerun` prediction on the latest reading. By default this "
                 "does NOT alter alerts or advance the automatic anomaly streak."
             )
-            eval_alerts_opt = st.checkbox("Also evaluate alerts (explicit override)", value=False)
-            if st.button("Re-run Prediction on Latest Reading", key="manual_rerun_btn"):
-                try:
-                    with st.spinner("Running backend inference..."):
-                        res = client.manual_predict(
-                            selected_code,
-                            session_id=selected_session_id,
-                            evaluate_alerts=eval_alerts_opt,
+            if is_demo():
+                st.info(
+                    "Read-only demo mode: persistent manual re-runs are disabled. "
+                    "Use the non-persistent What-If Prediction Lab below."
+                )
+            else:
+                eval_alerts_opt = st.checkbox(
+                    "Also evaluate alerts (explicit override)", value=False
+                )
+                if st.button("Re-run Prediction on Latest Reading", key="manual_rerun_btn"):
+                    try:
+                        with st.spinner("Running backend inference..."):
+                            res = client.manual_predict(
+                                selected_code,
+                                session_id=selected_session_id,
+                                evaluate_alerts=eval_alerts_opt,
+                            )
+                        invalidate_session_cache_keys(
+                            "fleet_overview", "fleet_machines", "fleet_active_alerts"
                         )
-                    invalidate_session_cache_keys(
-                        "fleet_overview", "fleet_machines", "fleet_active_alerts"
-                    )
-                    msg = (
-                        f"Re-run persisted for cycle {res['prediction']['cycle']}: "
-                        f"RUL = {res['prediction']['predicted_rul']:.1f} cycles, "
-                        f"anomaly = {res['anomaly']['is_anomaly']}."
-                    )
-                    st.success(msg)
-                    render_toast(msg)
-                    st.rerun()
-                except ApiClientError as err:
-                    render_api_error(err, context="running manual prediction")
+                        msg = (
+                            f"Re-run persisted for cycle {res['prediction']['cycle']}: "
+                            f"RUL = {res['prediction']['predicted_rul']:.1f} cycles, "
+                            f"anomaly = {res['anomaly']['is_anomaly']}."
+                        )
+                        st.success(msg)
+                        render_toast(msg)
+                        st.rerun()
+                    except ApiClientError as err:
+                        render_api_error(err, context="running manual prediction")
 
         with st.container(border=True):
             st.subheader("What-If Prediction Lab (Read-Only, Non-Persistent)")
