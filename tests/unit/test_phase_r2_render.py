@@ -55,10 +55,26 @@ def test_render_blueprint_schema_and_free_tier_constraints() -> None:
     assert svc["dockerfilePath"] == "./docker/Dockerfile.backend"
     assert svc["healthCheckPath"] == "/api/v1/health/live"
     assert svc["numInstances"] == 1
-    assert "--workers 1" in svc["dockerCommand"]
-    assert "${PORT:-10000}" in svc["dockerCommand"]
-    assert "backend.app.cli.fetch_artifacts" in svc["dockerCommand"]
+    assert svc["dockerCommand"] == "sh backend/start_render.sh"
+    assert "startCommand" not in svc
     assert "disks" not in svc
+
+    # Verify the referenced startup script enforces LF, fail-closed bootstrap, and single worker.
+    start_script_path = REPO_ROOT / "backend" / "start_render.sh"
+    assert start_script_path.is_file()
+    raw_bytes = start_script_path.read_bytes()
+    assert b"\r" not in raw_bytes, "backend/start_render.sh must use LF line endings."
+    script_text = raw_bytes.decode("utf-8")
+    assert "set -e" in script_text
+    fetch_idx = script_text.index("python -m backend.app.cli.fetch_artifacts")
+    uvicorn_idx = script_text.index("exec uvicorn backend.app.main:app")
+    assert fetch_idx < uvicorn_idx
+    assert "--host 0.0.0.0" in script_text
+    assert '--port "${PORT:-10000}"' in script_text
+    assert "--workers 1" in script_text
+    assert "--no-access-log" in script_text
+    assert "--proxy-headers" in script_text
+    assert '--forwarded-allow-ips="*"' in script_text
 
     env_map = {item["key"]: item for item in svc["envVars"]}
     assert env_map["APP_ENV"]["value"] == "production"

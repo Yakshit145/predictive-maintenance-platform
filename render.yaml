@@ -11,10 +11,7 @@ services:
     dockerContext: .
     numInstances: 1
     healthCheckPath: /api/v1/health/live
-    dockerCommand: >-
-      sh -c "python -m backend.app.cli.fetch_artifacts && exec uvicorn backend.app.main:app
-      --host 0.0.0.0 --port ${PORT:-10000} --workers 1 --no-access-log
-      --proxy-headers --forwarded-allow-ips=*"
+    dockerCommand: sh backend/start_render.sh
     envVars:
       - key: APP_ENV
         value: production
