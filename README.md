@@ -262,19 +262,19 @@ Grouped `st.navigation()` with **Dark Industrial** (default) and **Light Industr
 
 ---
 
-## Screenshots (Historical Local Captures)
+## Screenshots
 
-> The 5 images below are genuine historical captures from earlier local verification runs using disposable example accounts. They are **not** the latest populated post-polish views.
+> The two **AI Maintenance Assistant** screenshots below are genuine captures from the deployed **Streamlit Community Cloud + Render Gemini (`gemini-3.5-flash-lite`)** production app (sidebar collapsed for privacy). The other three images are historical local captures from earlier verification runs using disposable example accounts.
 
-| Dark Industrial — Fleet Overview *(Idle)* | Light Industrial — Fleet Overview *(Pre-Assistant)* |
+| Dark Industrial — Fleet Overview *(Idle, Historical)* | Light Industrial — Fleet Overview *(Pre-Assistant, Historical)* |
 | :---: | :---: |
 | ![Fleet Overview Dark](docs/screenshots/fleet_overview_dark.png) | ![Fleet Overview Light](docs/screenshots/fleet_overview_light.png) |
 
-| Dark Industrial — Machine Details *(Idle, Pre-Tab-Rename)* | Dark Industrial — AI Assistant *(Provider Disabled)* |
+| Dark Industrial — Machine Details *(Idle, Historical)* | Dark Industrial — AI Assistant *(Live Production Gemini)* |
 | :---: | :---: |
 | ![Machine Details Dark](docs/screenshots/machine_details_dark.png) | ![AI Assistant Dark](docs/screenshots/ai_assistant_dark.png) |
 
-| Light Industrial — AI Assistant *(Provider Disabled)* |
+| Light Industrial — AI Assistant *(Live Production Gemini)* |
 | :---: |
 | ![AI Assistant Light](docs/screenshots/ai_assistant_light.png) |
 
