@@ -26,7 +26,7 @@ Reactive maintenance causes unplanned downtime, while fixed-interval servicing r
 - Detect **unusual sensor behavior** independently through unsupervised anomaly detection.
 - Generate **configurable, deduplicated early-warning alerts** with full lifecycle tracking.
 - Enforce **backend-owned authentication, RBAC, CSRF protection, and audit logging** in FastAPI.
-- Provide an optional **read-only, evidence-grounded AI Maintenance Assistant** (safely disabled by default when no external LLM key is configured).
+- Provide a **read-only, evidence-grounded AI Maintenance Assistant** powered by Google Gemini (`gemini-3.5-flash-lite` in production; safely defaults to `disabled` in local dev when no API key is set).
 - Replay authentic historical sensor observations strictly over REST without physical hardware.
 
 ---
@@ -41,7 +41,7 @@ A free-tier deployment blueprint is provided for recruiter demonstrations (**Ren
 - **Production Disclosures:**
   - **Cold starts:** Render Free sleeps after `15 min` idle (`~50s` wake-up); Neon scales to zero after `5 min` idle (`~1–2s` wake-up); Streamlit Cloud sleeps after `12h`.
   - **No hosted simulator / background worker:** Render Free does not include a continuous background worker. Live telemetry ingestion is driven from the standalone simulator run externally with `SIM_API_KEY`.
-  - **AI Maintenance Assistant disabled in deployed production:** `render.yaml` sets `ASSISTANT_ENABLED="false"` and `ASSISTANT_PROVIDER=disabled`, so Gemini is **not** enabled on the deployed Render service unless explicitly configured with `GEMINI_API_KEY`.
+  - **AI Maintenance Assistant (Google Gemini):** Production backend is configured to use Google Gemini (`gemini-3.5-flash-lite`) via the official `google-genai` SDK. `GEMINI_API_KEY` is stored exclusively as a secret in Render (`sync: false`), never in Streamlit Cloud or Git. `render.yaml` marks `ASSISTANT_ENABLED` and `ASSISTANT_PROVIDER` as `sync: false` so future Blueprint syncs preserve dashboard-managed settings.
   - **Google OAuth disabled on split-domain free hosting:** Email/password authentication and RBAC operate via Bearer tokens in per-tab `st.session_state`.
 
 ---
@@ -228,7 +228,7 @@ All endpoints are served under `/api/v1` (interactive docs at `http://127.0.0.1:
 | `GET /api/v1/models/benchmarks/rul` | `user`, `admin` | Returns the 16-candidate train-only 5-fold `GroupKFold` CV benchmark |
 | `GET /api/v1/admin/users` | `admin` (always) | Paginated user directory (`PATCH .../status`, `PATCH .../role` with last-admin protection) |
 | `GET /api/v1/admin/audit-logs` | `admin` (always) | Redacted audit log query with action, outcome, actor, UTC date range, and pagination |
-| `POST /api/v1/assistant/chat` | `user`, `admin` | Grounded read-only Q&A with evidence IDs and concurrency guards (disabled by default) |
+| `POST /api/v1/assistant/chat` | `user`, `admin` | Grounded read-only Q&A via FastAPI + Gemini (`gemini-3.5-flash-lite`) with evidence citations, rate limiting, timeouts, and concurrency guards |
 
 Health probes: `GET /api/v1/health/live` and `GET /api/v1/health/ready` (returns `200` when DB and both frozen models are ready, `503` otherwise).
 
@@ -256,7 +256,7 @@ Grouped `st.navigation()` with **Dark Industrial** (default) and **Light Industr
 | **MONITOR** | **Sensor Exploration** | `user`, `admin` | Faceted independent-axis sensor trends, z-score overlay, cycle gaps, cross-machine comparison with error warnings |
 | **OPERATIONS** | **Alerts Center** | `user`, `admin` *(resolve: `admin`)* | Search/group alerts, capped-window clarity, acknowledge (`user`/`admin`), manual resolve (`admin`), on-demand resolved history |
 | **INTELLIGENCE** | **Model Analytics** | `user`, `admin` | Frozen model metadata, full-width KPI cards, 16-candidate train-only CV benchmark, isolated offline evals |
-| **INTELLIGENCE** | **AI Maintenance Assistant** | `user`, `admin` *(read-only)* | Grounded Q&A over backend evidence, machine/session scoping, reset confirmation (disabled in production until configured) |
+| **INTELLIGENCE** | **AI Maintenance Assistant** | `user`, `admin` *(read-only)* | Grounded Gemini Q&A over backend evidence citations, machine/session scoping, timeout/rate-limit handling, and reset confirmation |
 | **ADMIN** | **Simulation Control** | `admin` only | Start, pause, resume, speed control, batch progress feedback, and confirmed session reset |
 | **ADMIN** | **Administration** | `admin` only | Full **User Management** (activate/deactivate, role updates, last-admin protection) & on-demand **Audit Log Viewer** |
 
@@ -319,7 +319,7 @@ Full details: [docs/authentication.md](docs/authentication.md)
 | **Language** | Python `3.11` |
 | **Data & ML** | NumPy, Pandas, SciPy, Scikit-learn, XGBoost, Joblib |
 | **Backend & DB** | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Alembic, PostgreSQL 16 (`psycopg[binary]`) |
-| **AI Assistant** | Official `google-genai` Python SDK (`gemini-3.5-flash-lite` default, bounded read-only function calling, disabled by default) |
+| **AI Assistant** | Official `google-genai` Python SDK (`gemini-3.5-flash-lite`, 9 backend-owned read-only tools, evidence citations; local default `disabled`) |
 | **Security** | Argon2id (`argon2-cffi`), `cryptography` (HKDF/MultiFernet), `PyJWT[crypto]`, `email-validator` |
 | **Simulator** | Async Python (`asyncio` + `httpx`) with atomic heartbeat healthcheck |
 | **Dashboard** | Streamlit `1.69`, Plotly, Requests |
@@ -433,7 +433,7 @@ $env:POSTGRES_TEST_URL = "postgresql+psycopg://<user>:<password>@127.0.0.1:5432/
 ## Known Limitations & Future Improvements
 
 - **Free-tier demo deployment limitations:** Deployed demo uses Render Free (single worker, `15 min` idle sleep / `~50s` cold start, no hosted simulator worker), Neon Free PostgreSQL (`5 min` idle scale-to-zero), and Streamlit Community Cloud. For always-on self-hosted HTTPS with Google OAuth, use `compose.prod.yaml` and `deploy/Caddyfile`.
-- **AI Maintenance Assistant (Google Gemini SDK integrated, disabled in production):** The backend integrates Google's official `google-genai` Python SDK (`google-genai>=1.0,<3.0`, default `gemini-3.5-flash-lite` via `GEMINI_MODEL` and `GEMINI_API_KEY`) with bounded read-only function calling across all 9 allowlisted tools. **In deployed production (`render.yaml`), the assistant is disabled** (`ASSISTANT_ENABLED="false"`, `ASSISTANT_PROVIDER=disabled`) and is **not** active until explicitly configured with `GEMINI_API_KEY`. See [docs/assistant.md](docs/assistant.md) for local vs. production details.
+- **AI Maintenance Assistant (Google Gemini production integration):** The backend integrates Google's official `google-genai` Python SDK (`google-genai>=1.0,<3.0`, model `gemini-3.5-flash-lite`) with bounded read-only function calling across 9 allowlisted tools, evidence citations (`E1..E6`), strict `actual_rul` ground-truth isolation, backend timeouts (`ASSISTANT_TIMEOUT_S=25s`), per-user rate limiting (`20/min`), and redacted error handling. Streamlit communicates exclusively through FastAPI over Bearer auth, and `GEMINI_API_KEY` is stored solely as a Render secret (`sync: false` in `render.yaml`). Local development continues to default safely to `disabled` when no key is set. See [docs/assistant.md](docs/assistant.md).
 - **Google OAuth end-to-end flow unverified:** Backend PKCE/OIDC support and unit tests are implemented, but live Google OAuth sign-in has **not** been executed end-to-end.
 - **Browser reload clears Streamlit session:** Bearer tokens live strictly in per-tab server-side `st.session_state` (never in URLs, cookies, or `localStorage`), so reloading the browser redirects to Sign In.
 - **Single-worker in-memory stores:** Conversation history and sliding-window rate limiters live in process memory, clear on restart, and are **not** distributed across multiple workers/replicas (Redis or PostgreSQL backing required for horizontal scaling).

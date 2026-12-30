@@ -16,7 +16,7 @@ This guide deploys a **no-credit-card** recruiter demo using the Phase R2 additi
 - **FastAPI Backend:** Single **Render Free** Docker web service (`512 MB` RAM, `750 hrs/mo`, `--workers 1`, binds `$PORT`, `/api/v1/health/live`).
 - **PostgreSQL 16:** **Neon Free** serverless Postgres (`1 GB` storage, `100 CU-hrs/mo`, TLS `sslmode=require`, never expires in 30 days).
 - **Streamlit Dashboard:** **Streamlit Community Cloud** (permanent free tier, server-to-server Bearer auth over HTTPS; never receives DB, ML, or Gemini keys).
-- **Gemini AI Assistant:** Backend-only secret (`GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`).
+- **Gemini AI Assistant:** Configured on Render using **`gemini-3.5-flash-lite`** with `GEMINI_API_KEY` stored strictly as a Render backend secret (never in Streamlit Cloud or Git). `render.yaml` marks `ASSISTANT_ENABLED`, `ASSISTANT_PROVIDER`, and `GEMINI_API_KEY` with `sync: false` so Blueprint syncs cannot silently reset production Gemini settings to disabled.
 
 ---
 
@@ -86,7 +86,9 @@ At container startup, `python -m backend.app.cli.fetch_artifacts` verifies the a
    | `ARTIFACTS_ARCHIVE_URL` | HTTPS URL of `pdm-artifacts-fd001-v1.tar.gz` |
    | `ARTIFACTS_ARCHIVE_SHA256` | SHA-256 hex digest of archive |
    | `ARTIFACTS_DOWNLOAD_TOKEN` | Read-only token *(if private URL)* |
-   | `GEMINI_API_KEY` | Optional — set with `ASSISTANT_ENABLED=true` and `ASSISTANT_PROVIDER=gemini` |
+   | `ASSISTANT_ENABLED` | Set to `true` in Render Dashboard (`sync: false` preserves it across Blueprint syncs) |
+   | `ASSISTANT_PROVIDER` | Set to `gemini` in Render Dashboard (`sync: false` preserves it across Blueprint syncs) |
+   | `GEMINI_API_KEY` | Secret — Google AI Studio API key (backend Render service **only**) |
 
 4. Deploy and wait for `GET https://<your-service>.onrender.com/api/v1/health/live` → `200`, then confirm `GET https://<your-service>.onrender.com/api/v1/health/ready` → `200` (confirms Neon DB + both frozen models loaded).
 5. Confirm `GET /docs` and `GET /openapi.json` return `404` (`ENABLE_API_DOCS=false`).
@@ -134,7 +136,7 @@ Verify each item in order:
 2. **Admin & standard user login:** sign in via Streamlit Cloud, verify `/api/v1/auth/me` works, verify standard `user` cannot see `Simulation Control` or `Administration` and receives `403` on `/api/v1/admin/users`.
 3. **Fleet & models:** confirm 100 machines load, `Model Analytics` shows the 16-candidate CV benchmark, and manual/what-if predictions work against frozen `rul-FD001-v1` and `anom-FD001-v1`.
 4. **Optional live replay (temporary local run):** run your local standalone simulator pointed at `BACKEND_API_URL=https://<your-service>.onrender.com` with matching `SIM_API_KEY` to populate representative Healthy/Warning/Critical states & alerts in Neon.
-5. **Gemini assistant (when enabled):** test a fleet overview query (with a single machine selected) and a machine-specific query; verify `GEMINI_API_KEY` never appears in API responses or logs.
+5. **Gemini assistant:** Verify `/api/v1/assistant/status` returns `401` unauthenticated; when signed in on Streamlit, test a machine-specific query (citing backend evidence `E1..E6`), a fleet overview query, and a ground-truth `actual_rul` refusal; confirm `GEMINI_API_KEY` never appears in API responses or logs.
 
 ---
 

@@ -52,8 +52,10 @@ When `ASSISTANT_PROVIDER=gemini`, the adapter explicitly disables SDK automatic 
 
 ## Verification & Production Status
 
-- **Automated tests (mocked SDK):** `tests/unit/test_gemini_integration.py` verifies the official `google-genai` SDK adapter, all 9 function declarations, thought-signature round-tripping, error mapping, bounded retries/tool rounds, RBAC, conversation isolation, and dashboard status badges using **mocked SDK responses** (zero paid API credits).
-- **Local testing vs. deployed production:** Gemini can be tested locally by setting `ASSISTANT_ENABLED=true`, `ASSISTANT_PROVIDER=gemini`, and `GEMINI_API_KEY` in your untracked local `.env`. **In the deployed Render production service (`render.yaml`), the assistant is disabled** (`ASSISTANT_ENABLED="false"`, `ASSISTANT_PROVIDER=disabled`), and live Gemini is **not** enabled there unless explicitly configured.
+- **Automated tests (mocked SDK):** `tests/unit/test_gemini_integration.py` verifies the official `google-genai` SDK adapter, all 9 function declarations, thought-signature round-tripping, error mapping, bounded retries/tool rounds (`MAX_TOOL_CALL_ROUNDS=4`), RBAC, conversation isolation, and dashboard status badges using **mocked SDK responses** (zero paid API credits).
+- **Local development default:** Without environment overrides, the backend defaults safely to `ASSISTANT_ENABLED=false` and `ASSISTANT_PROVIDER=disabled` (zero network calls). Local Gemini testing uses your untracked `.env` (`GEMINI_API_KEY`).
+- **Production configuration (Render):** Production is configured to use **`gemini-3.5-flash-lite`** via `ASSISTANT_ENABLED=true`, `ASSISTANT_PROVIDER=gemini`, and `GEMINI_API_KEY` stored exclusively as a Render secret. In `render.yaml`, `ASSISTANT_ENABLED`, `ASSISTANT_PROVIDER`, and `GEMINI_API_KEY` are marked `sync: false` so future Blueprint syncs cannot silently revert dashboard-managed settings to disabled.
+- **Dashboard transport & guardrails:** Streamlit communicates exclusively with `/api/v1/assistant/*` on FastAPI using per-session Bearer auth (never calling Gemini directly or holding `GEMINI_API_KEY`). Responses enforce backend-generated evidence citations (`E1..E6`), strict `actual_rul` ground-truth isolation, `ASSISTANT_TIMEOUT_S=25.0s` (with bounded `502`/`503`/`504` retries), per-user rate limiting (`ASSISTANT_RATE_LIMIT_PER_MIN=20`), and secret-redacted error codes.
 
 ## Endpoints (`/api/v1/assistant`)
 

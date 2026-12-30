@@ -45,13 +45,15 @@ services:
         value: rul-FD001-v1
       - key: ACTIVE_ANOMALY_VERSION
         value: anom-FD001-v1
-      - key: ASSISTANT_ENABLED
-        value: "false"
-      - key: ASSISTANT_PROVIDER
-        value: disabled
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       # Set all deployment-specific values & secrets manually in Render Dashboard (never commit).
+      # ASSISTANT_ENABLED and ASSISTANT_PROVIDER use sync: false so future Blueprint syncs cannot
+      # silently reset dashboard-managed Gemini settings back to disabled.
+      - key: ASSISTANT_ENABLED
+        sync: false
+      - key: ASSISTANT_PROVIDER
+        sync: false
       - key: DATABASE_URL
         sync: false
       - key: SESSION_SECRET

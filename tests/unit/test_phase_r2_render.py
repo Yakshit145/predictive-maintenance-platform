@@ -84,8 +84,10 @@ def test_render_blueprint_schema_and_free_tier_constraints() -> None:
     assert env_map["APP_ENV"]["value"] == "production"
     assert env_map["AUTH_ENABLED"]["value"] == "true"
     assert env_map["ENABLE_API_DOCS"]["value"] == "false"
-    assert env_map["ASSISTANT_ENABLED"]["value"] == "false"
-    assert env_map["ASSISTANT_PROVIDER"]["value"] == "disabled"
+    assert env_map["GEMINI_MODEL"]["value"] == "gemini-3.5-flash-lite"
+    for dashboard_managed_key in ("ASSISTANT_ENABLED", "ASSISTANT_PROVIDER"):
+        assert env_map[dashboard_managed_key].get("sync") is False
+        assert "value" not in env_map[dashboard_managed_key]
     for secret_key in (
         "DATABASE_URL",
         "SESSION_SECRET",
