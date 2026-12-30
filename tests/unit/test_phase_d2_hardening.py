@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -152,6 +153,41 @@ def test_secret_scanner_detects_google_and_other_synthetic_keys() -> None:
     assert check_secrets.is_forbidden_tracked_path("artifacts/rul/model.joblib") is True
 
 
+def _find_working_bash() -> str | None:
+    """Locate a working Bash executable across Linux/macOS/Windows, skipping WSL relay stubs."""
+    candidates: list[str] = []
+    if sys.platform == "win32":
+        for p in (
+            Path(r"C:\Program Files\Git\bin\bash.exe"),
+            Path(r"C:\Program Files (x86)\Git\bin\bash.exe"),
+        ):
+            if p.is_file():
+                candidates.append(str(p))
+    which_bash = shutil.which("bash")
+    if which_bash and "windowsapps" not in which_bash.lower():
+        candidates.append(which_bash)
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        norm = candidate.lower()
+        if norm in seen:
+            continue
+        seen.add(norm)
+        try:
+            probe = subprocess.run(
+                [candidate, "-c", "exit 0"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0:
+            return candidate
+    return None
+
+
 def test_backup_script_and_production_overlay_safety_guarantees() -> None:
     script = (REPO_ROOT / "scripts" / "backup_postgres.sh").read_text(encoding="utf-8")
     assert "set -euo pipefail" in script
@@ -162,10 +198,10 @@ def test_backup_script_and_production_overlay_safety_guarantees() -> None:
     for forbidden in ("DROP TABLE", "DROP DATABASE", "TRUNCATE ", "down -v", "volume rm"):
         assert forbidden not in script
 
-    # Syntax-check backup script when a real bash binary exists (skip WSL shim).
-    git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
-    bash_path = str(git_bash) if git_bash.is_file() else shutil.which("bash")
-    if bash_path and "windowsapps" not in bash_path.lower():
+    bash_path = _find_working_bash()
+    if sys.platform.startswith("linux"):
+        assert bash_path is not None, "Expected working bash executable on Linux CI."
+    if bash_path is not None:
         proc = subprocess.run(
             [bash_path, "-n", str(REPO_ROOT / "scripts" / "backup_postgres.sh")],
             capture_output=True,
